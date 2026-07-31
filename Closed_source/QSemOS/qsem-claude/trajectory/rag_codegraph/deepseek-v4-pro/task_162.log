@@ -1,0 +1,77 @@
+============================================================
+=== Claude Session ===
+============================================================
+The function is implemented. Here's what `OsSemPendParaCheck` does, matching the consistent pattern used across the kernel's IPC subsystem:
+
+1. **`timeout == 0`** — Returns `OS_ERRNO_SEM_UNAVAILABLE`. The semaphore has no free count, and the caller specified no wait time (a "try-lock" scenario).
+
+2. **`OS_TASK_LOCK_DATA != 0`** — Returns `OS_ERRNO_SEM_PEND_IN_LOCK`. The task holds a scheduler lock; blocking while locked could deadlock the system.
+
+3. **Otherwise** — Returns `OS_OK`, allowing the task to proceed to `OsSemPendListPut` where it will be placed on the semaphore's wait list.
+
+This matches the test expectations in `task_162/test_OsSemPendParaCheck.c` and follows the same pattern used by `prt_queue.c`, `prt_rwlock.c`, and `prt_signal.c`, all of which check `OS_TASK_LOCK_DATA` before allowing a task to pend.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/ipc/sem/prt_sem.c
++++ src/core/ipc/sem/prt_sem.c
+@@ -362,7 +362,15 @@
+ 
+ OS_SEC_L0_TEXT U32 OsSemPendParaCheck(U32 timeout)
+ {
+-    /* MASKED - implement this function */
++    if (timeout == 0) {
++        return OS_ERRNO_SEM_UNAVAILABLE;
++    }
++
++    if (OS_TASK_LOCK_DATA != 0) {
++        return OS_ERRNO_SEM_PEND_IN_LOCK;
++    }
++
++    return OS_OK;
+ }
+ 
+ OS_SEC_L0_TEXT bool OsSemPendNotNeedSche(struct TagSemCb *semPended, struct TagTskCb *runTsk)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    if (timeout == 0) {
+        return OS_ERRNO_SEM_UNAVAILABLE;
+    }
+
+    if (OS_TASK_LOCK_DATA != 0) {
+        return OS_ERRNO_SEM_PEND_IN_LOCK;
+    }
+
+    return OS_OK;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I. -I../../include  -o test test_OsSemPendParaCheck.c test_stubs.c notifier_test_stubs.c
+timeout zero => expected=9, actual=9
+task lock => expected=10, actual=10
+normal non-zero => expected=0, actual=0
+forever => expected=0, actual=0
+large timeout => expected=0, actual=0
+Pass-Rate: 100.00%
+
+--- stderr ---
+In file included from test_OsSemPendParaCheck.c:2:
+test_helpers.h:14:28: warning: 'struct TagTskCb' declared inside parameter list will not be visible outside of this definition or declaration
+   14 | void test_init_task(struct TagTskCb *tcb, U32 pid, U32 prio);
+      |                            ^~~~~~~~
+test_helpers.h:15:27: warning: 'struct TagSemCb' declared inside parameter list will not be visible outside of this definition or declaration
+   15 | void test_init_sem(struct TagSemCb *sem, U32 stat, U32 type, U32 count, U32 mode);
+      |                           ^~~~~~~~
+
+
+

@@ -1,0 +1,96 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `coding_xor_recover` does:
+
+1. **`_recover_blocks`** — recovers missing data blocks using available parity blocks. This works directly on the mixed (transposed) data, handling index translation internally. It sets the bitfield bits for any recovered data blocks.
+
+2. **If `recover_parity`** — unmixes the data back to its original layout, regenerates parity via `_gen_parity`, re-mixes the data, and marks all parity block bits as present in the bitfield.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/coding/xor.c
++++ sys/coding/xor.c
+@@ -173,7 +173,22 @@
+ bool coding_xor_recover(void *data, size_t len, uint8_t *parity,
+                         uint8_t *bitfield, size_t block_size, bool recover_parity)
+ {
+-    /* MASKED - implement this function */
++    bool success = _recover_blocks(data, len, parity, bitfield, block_size);
++
++    if (recover_parity) {
++        _unmix(data, len);
++        _gen_parity(data, len, parity);
++        _mix(data, len);
++
++        unsigned num_data_blocks = len / block_size;
++        size_t parity_len = CODING_XOR_PARITY_LEN(len);
++        unsigned num_parity_blocks = (parity_len + block_size - 1) / block_size;
++        for (unsigned i = 0; i < num_parity_blocks; i++) {
++            bf_set(bitfield, num_data_blocks + i);
++        }
++    }
++
++    return success;
+ }
+ 
+ /** @} */
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-coding
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/bitfield
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/coding
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+  83255	  31696	  78120	 193071	  2f22f	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.
+coding_xor_tests.test_coding_xor_building_blocks (tests/unittests/tests-coding/tests-coding-xor.c 32) exp "0123456789AB" was "0369147A258B"
+.
+coding_xor_tests.test_coding_xor_recovery (tests/unittests/tests-coding/tests-coding-xor.c 69) exp "0123456789AB" was "0369147A258B"
+..
+coding_xor_tests.test_coding_xor_recovery_parity (tests/unittests/tests-coding/tests-coding-xor.c 130) exp "0123456789AB" was "0369147A258B"
+.
+coding_xor_tests.test_coding_xor_recovery_large (tests/unittests/tests-coding/tests-coding-xor.c 170) exp 1 was 3
+
+run 5 failures 4
+
+native: exiting
+
+--- stderr ---
+==335==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd8c6a3000; bottom 0x00000042e000; size: 0x7ffd8c275000 (140726954840064)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

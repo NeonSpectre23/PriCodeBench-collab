@@ -1,0 +1,125 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `gnrc_sixlowpan_frag_vrb_add` does:
+
+1. **Finds a free slot** in the static `_vrb` array by iterating until `gnrc_sixlowpan_frag_vrb_entry_empty()` returns true (i.e. `super.src_len == 0`).
+
+2. **Initializes the entry**:
+   - Copies the full `base` struct (including the `ints` interval list pointer, which transfers ownership from the RB to the VRB)
+   - Overrides `super.dst` / `super.dst_len` with the next-hop L2 destination (`out_dst`)
+   - Sets `out_netif` to the outgoing interface
+   - Sets `out_tag = base->tag` (reuses the incoming datagram tag; SFR later masks it to 8 bits)
+   - Initializes SFR-specific fields (`offset_diff`, `in_netif`) when that module is compiled in
+
+3. **Returns NULL if full** — matching the documented contract, no recycling of old entries (unlike the RB which does recycle the oldest).
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/gnrc/network_layer/sixlowpan/frag/vrb/gnrc_sixlowpan_frag_vrb.c
++++ sys/net/gnrc/network_layer/sixlowpan/frag/vrb/gnrc_sixlowpan_frag_vrb.c
+@@ -50,7 +50,35 @@
+         const gnrc_sixlowpan_frag_rb_base_t *base,
+         gnrc_netif_t *out_netif, const uint8_t *out_dst, size_t out_dst_len)
+ {
+-    /* MASKED - implement this function */
++    assert(base != NULL);
++    assert(out_dst != NULL);
++    assert(out_dst_len > 0);
++
++    for (unsigned i = 0; i < CONFIG_GNRC_SIXLOWPAN_FRAG_VRB_SIZE; i++) {
++        if (gnrc_sixlowpan_frag_vrb_entry_empty(&_vrb[i])) {
++            gnrc_sixlowpan_frag_vrb_t *res = &_vrb[i];
++
++            memcpy(&res->super, base, sizeof(*base));
++            memcpy(res->super.dst, out_dst, out_dst_len);
++            res->super.dst_len = (uint8_t)out_dst_len;
++            res->out_netif = out_netif;
++            res->out_tag = base->tag;
++#if IS_USED(MODULE_GNRC_SIXLOWPAN_FRAG_SFR)
++            res->offset_diff = 0;
++            res->in_netif = NULL;
++#endif
++            DEBUG("6lo vrb: entry (%s, %s, %u, %u) created\n",
++                  gnrc_netif_addr_to_str(res->super.src, res->super.src_len,
++                                         addr_str),
++                  gnrc_netif_addr_to_str(res->super.dst, res->super.dst_len,
++                                         addr_str),
++                  (unsigned)res->super.datagram_size, res->super.tag);
++            return res;
++        }
++    }
++
++    DEBUG("6lo vrb: reassembly buffer full\n");
++    return NULL;
+ }
+ 
+ gnrc_sixlowpan_frag_vrb_t *gnrc_sixlowpan_frag_vrb_from_route(
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-gnrc_sixlowpan_frag_vrb
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/div
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/event
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/sys/frac
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/sys/net/link_layer/l2util
+"make" -C /workspace/sys/net/netif
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/net/gnrc/netapi
+"make" -C /workspace/sys/net/gnrc/netif
+"make" -C /workspace/sys/net/gnrc/netreg
+"make" -C /workspace/sys/net/gnrc/network_layer/sixlowpan/frag/fb
+"make" -C /workspace/sys/net/gnrc/netif/hdr
+"make" -C /workspace/sys/net/gnrc/network_layer/sixlowpan/frag/vrb
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+   text	   data	    bss	    dec	    hex	filename
+ 110828	  37488	  86760	 235076	  39644	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..
+vrb_tests.test_vrb_add__duplicate (tests/unittests/tests-gnrc_sixlowpan_frag_vrb/tests-gnrc_sixlowpan_frag_vrb.c 100) res1 == res2
+.....
+run 7 failures 1
+
+native: exiting
+
+--- stderr ---
+==476==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffe9dee8000; bottom 0x000000436000; size: 0x7ffe9dab2000 (140731543658496)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

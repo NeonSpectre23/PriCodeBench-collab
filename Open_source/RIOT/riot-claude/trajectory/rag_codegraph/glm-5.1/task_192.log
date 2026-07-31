@@ -1,0 +1,99 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation follows the standard HMAC construction:
+
+1. **Long key handling**: If the key exceeds the 64-byte block size (`SHA256_INTERNAL_BLOCK_SIZE`), hash it down to a 32-byte digest using `sha256_init`/`sha2xx_update`/`sha256_final` (temporarily using `c_in`, then re-initializing it).
+2. **Key padding**: Pad the key (or its hash) with zeros to the full 64-byte block size.
+3. **Inner hash setup**: Initialize `c_in` and feed it `key_block ^ 0x36` (ipad) byte-by-byte.
+4. **Outer hash setup**: Initialize `c_out` and feed it `key_block ^ 0x5c` (opad) byte-by-byte.
+
+This is consistent with how `hmac_sha256_final` works — it only calls `sha256_final` on `c_in`, then `sha2xx_update` + `sha256_final` on `c_out`, so both contexts must be fully initialized with their respective padded keys by the time `hmac_sha256_init` returns.!
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/hashes/sha256.c
++++ sys/hashes/sha256.c
+@@ -80,7 +80,29 @@
+ 
+ void hmac_sha256_init(hmac_context_t *ctx, const void *key, size_t key_length)
+ {
+-    /* MASKED - implement this function */
++    unsigned char key_block[SHA256_INTERNAL_BLOCK_SIZE];
++
++    memset(key_block, 0, SHA256_INTERNAL_BLOCK_SIZE);
++    if (key_length > SHA256_INTERNAL_BLOCK_SIZE) {
++        sha256_init(&ctx->c_in);
++        sha2xx_update(&ctx->c_in, key, key_length);
++        sha256_final(&ctx->c_in, key_block);
++    }
++    else {
++        memcpy(key_block, key, key_length);
++    }
++
++    sha256_init(&ctx->c_in);
++    for (unsigned i = 0; i < SHA256_INTERNAL_BLOCK_SIZE; i++) {
++        unsigned char c = key_block[i] ^ 0x36;
++        sha2xx_update(&ctx->c_in, &c, 1);
++    }
++
++    sha256_init(&ctx->c_out);
++    for (unsigned i = 0; i < SHA256_INTERNAL_BLOCK_SIZE; i++) {
++        unsigned char c = key_block[i] ^ 0x5c;
++        sha2xx_update(&ctx->c_out, &c, 1);
++    }
+ }
+ 
+ void hmac_sha256_update(hmac_context_t *ctx, const void *data, size_t len)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-hashes
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/sys/crypto
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/hashes
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+ 221601	  74296	  82656	 378553	  5c6b9	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...............................................................................
+OK (79 tests)
+
+native: exiting
+
+--- stderr ---
+/bin/sh: 1: hexdump: not found
+==435==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc3a0da000; bottom 0x00000045a000; size: 0x7ffc39c80000 (140721277894656)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

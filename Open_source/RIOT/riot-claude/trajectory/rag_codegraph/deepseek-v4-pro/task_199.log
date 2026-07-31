@@ -1,0 +1,98 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what the function does, matching the RFC 1071 Internet Checksum with slice support:
+
+- **`accum_len` odd** — the first byte of this buffer falls at an odd offset in the domain, so it's summed as a low byte (no left shift), completing the word whose high byte was already processed in the previous slice.
+- **Main loop** — processes remaining pairs as 16-bit words in network byte order.
+- **Trailing single byte** — summed as a high byte with implicit zero-padding (low byte = 0).
+- **Carry folding** — any overflow beyond 16 bits is folded back in via one's complement addition.
+
+The existing `inet_csum` inline in the header calls `inet_csum_slice(sum, buf, len, 0)` and will work as before through this implementation.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/crosslayer/inet_csum/inet_csum.c
++++ sys/net/crosslayer/inet_csum/inet_csum.c
+@@ -24,7 +24,30 @@
+ 
+ uint16_t inet_csum_slice(uint16_t sum, const uint8_t *buf, uint16_t len, size_t accum_len)
+ {
+-    /* MASKED - implement this function */
++    uint32_t acc = sum;
++
++    if (accum_len & 1) {
++        if (len) {
++            acc += *buf++;
++            len--;
++        }
++    }
++
++    while (len > 1) {
++        acc += ((uint16_t)buf[0] << 8) | buf[1];
++        buf += 2;
++        len -= 2;
++    }
++
++    if (len) {
++        acc += (uint16_t)*buf << 8;
++    }
++
++    while (acc >> 16) {
++        acc = (acc & 0xffff) + (acc >> 16);
++    }
++
++    return (uint16_t)acc;
+ }
+ 
+ /** @} */
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-inet_csum
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/crosslayer/inet_csum
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  78825	  31536	  78120	 188481	  2e041	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+........
+OK (8 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd5e5e6000; bottom 0x00000042d000; size: 0x7ffd5e1b9000 (140726182318080)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

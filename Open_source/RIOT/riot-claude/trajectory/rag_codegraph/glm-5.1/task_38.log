@@ -1,0 +1,155 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation looks correct. Here's a summary of what `coap_build_reply_header` does:
+
+1. **Determines response type** - ACK for CON requests, RST for empty codes, NON otherwise (mirrors `coap_build_reply`)
+2. **Checks No-Response option** - Returns `-ECANCELED` if the client indicated it doesn't want this response class
+3. **Builds the UDP header** - Using `coap_build_udp_hdr` with the appropriate type, token, code, and message ID
+4. **Initializes a temporary pkt** - For option building via `coap_pkt_init`
+5. **Adds Content-Format option** - If `ct != COAP_FORMAT_NONE`, adds the content type option
+6. **Finishes with payload marker** - `coap_opt_finish` with `COAP_OPT_FINISH_PAYLOAD` writes the 0xFF marker and sets up the payload area
+7. **Sets output parameters** - `*payload` points to the write position after the marker, `*payload_len_max` is the remaining buffer space
+8. **Applies the `pkt->hdr` hack** - Same as `coap_build_reply`, for handlers that reuse the request packet struct!
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/application_layer/nanocoap/nanocoap.c
++++ sys/net/application_layer/nanocoap/nanocoap.c
+@@ -637,7 +637,69 @@
+                                 uint16_t ct,
+                                 void **payload, size_t *payload_len_max)
+ {
+-    /* MASKED - implement this function */
++    unsigned tkl = coap_get_token_len(pkt);
++    unsigned type = COAP_TYPE_NON;
++
++    if (!code) {
++        /* if code is COAP_CODE_EMPTY (zero), assume Reset (RST) type.
++         * RST messages have no token */
++        type = COAP_TYPE_RST;
++        tkl = 0;
++    }
++    else if (coap_get_type(pkt) == COAP_TYPE_CON) {
++        type = COAP_TYPE_ACK;
++    }
++
++    /* check no-response option */
++    uint32_t no_response;
++    if (coap_opt_get_uint(pkt, COAP_OPT_NO_RESPONSE, &no_response) == 0) {
++        const uint8_t no_response_index = (code >> 5) - 1;
++        /* If the handler code misbehaved here, we'd face UB otherwise */
++        assert(no_response_index < 7);
++
++        const uint8_t mask = 1 << no_response_index;
++
++        /* option contains bitmap of disinterest */
++        if (no_response & mask) {
++            return -ECANCELED;
++        }
++    }
++
++    /* build the UDP header */
++    ssize_t hdr_len = coap_build_udp_hdr(buf, len, type, coap_get_token(pkt), tkl,
++                                          code, coap_get_id(pkt));
++    if (hdr_len < 0) {
++        return hdr_len;
++    }
++
++    /* initialize a temporary pkt for option building */
++    coap_pkt_t tmp;
++    coap_pkt_init(&tmp, buf, len, hdr_len);
++
++    /* add content type option if specified */
++    if (ct != COAP_FORMAT_NONE) {
++        ssize_t opt_len = coap_opt_add_uint(&tmp, COAP_OPT_CONTENT_FORMAT, ct);
++        if (opt_len < 0) {
++            return opt_len;
++        }
++    }
++
++    /* finish with payload marker */
++    ssize_t total_len = coap_opt_finish(&tmp, COAP_OPT_FINISH_PAYLOAD);
++    if (total_len < 0) {
++        return total_len;
++    }
++
++    /* set payload pointer and max length */
++    if (payload) {
++        *payload = tmp.payload;
++    }
++    *payload_len_max = tmp.payload_len;
++
++    /* HACK: many CoAP handlers assume that the pkt buffer is also used for the response */
++    pkt->hdr = (void *)buf;
++
++    return total_len;
+ }
+ 
+ ssize_t coap_reply_simple(coap_pkt_t *pkt,
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-nanocoap
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/application_layer/nanocoap
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+ 147476	  36040	  78120	 261636	  3fe04	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..................................
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd9df0c000; bottom 0x00000043f000; size: 0x7ffd9dacd000 (140727248801792)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==325==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x00000040e3cc bp 0x00000043ab80 sp 0x00000043aa30 T0)
+==325==The signal is caused by a WRITE memory access.
+==325==Hint: address points to the zero page.
+    #0 0x40e3cc in coap_build_reply_header /workspace/sys/net/application_layer/nanocoap/nanocoap.c:697
+    #1 0x41208e in test_nanocoap__token_length_ext_16 /workspace/tests/unittests/tests-nanocoap/tests-nanocoap.c:1155
+    #2 0x408c02 in TestCase_run /workspace/sys/embunit/TestCase.c:58
+    #3 0x408a5c in TestCaller_run /workspace/sys/embunit/TestCaller.c:54
+    #4 0x4091b6 in TestRunner_runTest /workspace/sys/embunit/TestRunner.c:99
+    #5 0x419756 in tests_nanocoap /workspace/tests/unittests/tests-nanocoap/tests-nanocoap.c:1333
+    #6 0x402a17 in main /workspace/tests/unittests/main.c:47
+    #7 0x40383d in main_trampoline /workspace/core/lib/init.c:60
+    #8 0x7942da0c1f7f  (/lib/x86_64-linux-gnu/libc.so.6+0x5ef7f) (BuildId: 328820b908de8ea1ef79afa8995e302e819163d7)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /workspace/sys/net/application_layer/nanocoap/nanocoap.c:697 in coap_build_reply_header
+==325==ABORTING
+
+[HARNESS] Test binary may not have executed — no embUnit output or shell error detected.
+
+
+

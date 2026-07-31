@@ -1,0 +1,178 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what the `OsLog` function now does:
+
+1. **Allocates a sequence number** — atomically increments `g_sequenceNum` under lock (`OsLogLockOn`/`OsLogLockRestore`)
+2. **Reserves a buffer slot** — calls `OsLogUpdateTail` to get a tail position in the circular log buffer, returning `-1` if the buffer range is invalid
+3. **Computes the valid flag** — uses an odd/even cycle scheme (`currTail % (2*BUFFER_BLOCK_NUM)`) so the reader can distinguish fresh entries from stale ones in recycled buffer slots
+4. **Fills the log header** — writes the timestamp (`clock_gettime`), sequence number, task PID (`PRT_TaskSelf`), content length, facility, and level into a `struct logHeader`
+5. **Copies data to shared memory** — writes the header followed by the log string into the appropriate buffer block (`logIndex * BUFFER_BLOCK_SIZE`)
+6. **Sets the valid flag and memory barriers** — uses `STORE_FENCE()` to ensure the data is visible before marking the entry valid, then a second fence to ensure the flag update propagates promptly
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/utility/log/prt_log.c
++++ src/utility/log/prt_log.c
+@@ -205,7 +205,58 @@
+ 
+ static OS_SEC_L2_TEXT U32 OsLog(enum OsLogLevel level, enum OsLogFacility facility, const char *str, size_t strLen)
+ {
+-    /* MASKED - implement this function */
++    uintptr_t intSave;
++    U32 currTail, logIndex, sequenceNum, ret;
++    U8 validFlag;
++    U8 *targetMem;
++    struct logHeader header;
++    TskHandle taskPid;
++    struct timespec ts = {0, 0};
++    volatile U8 *const validPtr = (U8 *)(g_logMemBase + VALID_FLAGS_OFFSET);
++
++    intSave = OsLogLockOn();
++    /* 多核可以用原子自增替换 */
++    sequenceNum = g_sequenceNum;
++    g_sequenceNum++;
++    OsLogLockRestore(intSave);
++
++    if (OsLogUpdateTail(&currTail)) {
++        return -1;
++    }
++
++    /* 计算当前的有效标记位, 奇数圈1, 偶数圈0 */
++    logIndex = currTail % (2 * BUFFER_BLOCK_NUM);
++    if (logIndex < BUFFER_BLOCK_NUM) {
++        validFlag = 1;
++    } else {
++        validFlag = 0;
++    }
++    logIndex = logIndex % (BUFFER_BLOCK_NUM);
++
++    clock_gettime(CLOCK_REALTIME, &ts);
++    header.sec = (U64)ts.tv_sec;
++    header.nanoSec = (U64)ts.tv_nsec;
++    header.sequenceNum = (U64)sequenceNum;
++    PRT_TaskSelf(&taskPid);
++    header.taskPid = taskPid;
++    header.len = (U16)strLen;
++    header.facility = (U8)facility;
++    header.level = (U8)level;
++
++    targetMem = (U8 *)g_logMemBase + (logIndex * BUFFER_BLOCK_SIZE);
++    (void)memcpy_s(targetMem, sizeof(struct logHeader), &header, sizeof(struct logHeader));
++    ret = memcpy_s(targetMem + sizeof(struct logHeader), LOG_MAX_SIZE, str, strLen);
++
++    STORE_FENCE();
++
++    /* 设置有效标记位 */
++    *(volatile U8 *)(validPtr + logIndex) = validFlag;
++    if (ret != 0) {
++        return -1;
++    }
++    /* 保证有效标记位及时更新，不然最后一个日志可能获取较慢 */
++    STORE_FENCE();
++    return 0;
+ }
+ 
+ OS_SEC_L2_TEXT U32 PRT_Log(enum OsLogLevel level, enum OsLogFacility facility, const char *str, size_t strLen)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    uintptr_t intSave;
+    U32 currTail, logIndex, sequenceNum, ret;
+    U8 validFlag;
+    U8 *targetMem;
+    struct logHeader header;
+    TskHandle taskPid;
+    struct timespec ts = {0, 0};
+    volatile U8 *const validPtr = (U8 *)(g_logMemBase + VALID_FLAGS_OFFSET);
+
+    intSave = OsLogLockOn();
+    /* 多核可以用原子自增替换 */
+    sequenceNum = g_sequenceNum;
+    g_sequenceNum++;
+    OsLogLockRestore(intSave);
+
+    if (OsLogUpdateTail(&currTail)) {
+        return -1;
+    }
+
+    /* 计算当前的有效标记位, 奇数圈1, 偶数圈0 */
+    logIndex = currTail % (2 * BUFFER_BLOCK_NUM);
+    if (logIndex < BUFFER_BLOCK_NUM) {
+        validFlag = 1;
+    } else {
+        validFlag = 0;
+    }
+    logIndex = logIndex % (BUFFER_BLOCK_NUM);
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    header.sec = (U64)ts.tv_sec;
+    header.nanoSec = (U64)ts.tv_nsec;
+    header.sequenceNum = (U64)sequenceNum;
+    PRT_TaskSelf(&taskPid);
+    header.taskPid = taskPid;
+    header.len = (U16)strLen;
+    header.facility = (U8)facility;
+    header.level = (U8)level;
+
+    targetMem = (U8 *)g_logMemBase + (logIndex * BUFFER_BLOCK_SIZE);
+    (void)memcpy_s(targetMem, sizeof(struct logHeader), &header, sizeof(struct logHeader));
+    ret = memcpy_s(targetMem + sizeof(struct logHeader), LOG_MAX_SIZE, str, strLen);
+
+    STORE_FENCE();
+
+    /* 设置有效标记位 */
+    *(volatile U8 *)(validPtr + logIndex) = validFlag;
+    if (ret != 0) {
+        return -1;
+    }
+    /* 保证有效标记位及时更新，不然最后一个日志可能获取较慢 */
+    STORE_FENCE();
+    return 0;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I. -D_GNU_SOURCE  -o test test_OsLog.c
+
+--- stderr ---
+In file included from test_OsLog.c:58:
+func_under_test.c: In function 'OsLog':
+func_under_test.c:32:19: error: 'U64' undeclared (first use in this function)
+   32 |     header.sec = (U64)ts.tv_sec;
+      |                   ^~~
+func_under_test.c:32:19: note: each undeclared identifier is reported only once for each function it appears in
+func_under_test.c:32:23: error: expected ';' before 'ts'
+   32 |     header.sec = (U64)ts.tv_sec;
+      |                       ^~
+      |                       ;
+func_under_test.c:33:27: error: expected ';' before 'ts'
+   33 |     header.nanoSec = (U64)ts.tv_nsec;
+      |                           ^~
+      |                           ;
+func_under_test.c:34:31: error: expected ';' before 'sequenceNum'
+   34 |     header.sequenceNum = (U64)sequenceNum;
+      |                               ^~~~~~~~~~~
+      |                               ;
+func_under_test.c:37:19: error: 'U16' undeclared (first use in this function)
+   37 |     header.len = (U16)strLen;
+      |                   ^~~
+func_under_test.c:37:23: error: expected ';' before 'strLen'
+   37 |     header.len = (U16)strLen;
+      |                       ^~~~~~
+      |                       ;
+func_under_test.c:4:29: warning: variable 'sequenceNum' set but not used [-Wunused-but-set-variable]
+    4 |     U32 currTail, logIndex, sequenceNum, ret;
+      |                             ^~~~~~~~~~~
+make: *** [Makefile:13: test] Error 1
+
+
+

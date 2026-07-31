@@ -1,0 +1,127 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `OsSwTmrStopTimer` does, matching the patterns from `OsSwTmrStartTimer` and `OsSwTmrRestartTimer`:
+
+| State | Action |
+|---|---|
+| **Invalid handle** | Returns `OS_ERRNO_TIMER_HANDLE_INVALID` |
+| **FREE** | Returns `OS_ERRNO_SWTMR_NOT_CREATED` |
+| **EXPIRED** | Sets `OS_SWTMR_PRE_CREATED \| OS_TIMER_EXPIRED`, returns `OS_OK` |
+| **CREATED** | Returns `OS_ERRNO_SWTMR_UNSTART` |
+| **RUNNING** | Calls `OsSwTmrStop(swtmr, FALSE)` to remove from the timing wheel and preserve remaining ticks, returns `OS_OK` |
+
+The implementation follows the same handle validation, `OsSwtmrIqrSplLock`/`OsSwtmrIqrSplUnlock` locking, and `switch`-on-state-mask pattern used by the other public timer API functions in the same file.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/timer/swtmr/prt_swtmr_minor.c
++++ src/core/kernel/timer/swtmr/prt_swtmr_minor.c
+@@ -236,7 +236,38 @@
+  */
+ OS_SEC_L2_TEXT U32 OsSwTmrStopTimer(TimerHandle tmrHandle)
+ {
+-    /* MASKED - implement this function */
++    struct TagSwTmrCtrl *swtmr = NULL;
++    uintptr_t intSave;
++
++    if (OS_TIMER_GET_INDEX(tmrHandle) >= g_swTmrMaxNum)
++    {
++        return OS_ERRNO_TIMER_HANDLE_INVALID;
++    }
++
++    swtmr = g_swtmrCbArray + OS_SWTMR_ID_2_INDEX(tmrHandle);
++    intSave = OsSwtmrIqrSplLock(swtmr);
++
++    switch (swtmr->state & OS_SWTMR_STATUS_MASK)
++    {
++    case OS_TIMER_FREE:
++        OsSwtmrIqrSplUnlock(swtmr, intSave);
++        return OS_ERRNO_SWTMR_NOT_CREATED;
++    case OS_TIMER_EXPIRED:
++        swtmr->state = OS_SWTMR_PRE_CREATED | (U8)OS_TIMER_EXPIRED;
++        OsSwtmrIqrSplUnlock(swtmr, intSave);
++        return OS_OK;
++    case OS_TIMER_CREATED:
++        OsSwtmrIqrSplUnlock(swtmr, intSave);
++        return OS_ERRNO_SWTMR_UNSTART;
++    case OS_TIMER_RUNNING:
++        OsSwTmrStop(swtmr, FALSE);
++        break;
++    default:
++        break;
++    }
++
++    OsSwtmrIqrSplUnlock(swtmr, intSave);
++    return OS_OK;
+ }
+ 
+ OS_SEC_L2_TEXT U32 OsSwTmrRestartTimer(TimerHandle tmrHandle)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    struct TagSwTmrCtrl *swtmr = NULL;
+    uintptr_t intSave;
+
+    if (OS_TIMER_GET_INDEX(tmrHandle) >= g_swTmrMaxNum)
+    {
+        return OS_ERRNO_TIMER_HANDLE_INVALID;
+    }
+
+    swtmr = g_swtmrCbArray + OS_SWTMR_ID_2_INDEX(tmrHandle);
+    intSave = OsSwtmrIqrSplLock(swtmr);
+
+    switch (swtmr->state & OS_SWTMR_STATUS_MASK)
+    {
+    case OS_TIMER_FREE:
+        OsSwtmrIqrSplUnlock(swtmr, intSave);
+        return OS_ERRNO_SWTMR_NOT_CREATED;
+    case OS_TIMER_EXPIRED:
+        swtmr->state = OS_SWTMR_PRE_CREATED | (U8)OS_TIMER_EXPIRED;
+        OsSwtmrIqrSplUnlock(swtmr, intSave);
+        return OS_OK;
+    case OS_TIMER_CREATED:
+        OsSwtmrIqrSplUnlock(swtmr, intSave);
+        return OS_ERRNO_SWTMR_UNSTART;
+    case OS_TIMER_RUNNING:
+        OsSwTmrStop(swtmr, FALSE);
+        break;
+    default:
+        break;
+    }
+
+    OsSwtmrIqrSplUnlock(swtmr, intSave);
+    return OS_OK;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsSwTmrStopTimer.c test_support.c notifier_test_stubs.c
+[invalid handle          ] expect=33557763, actual=33557763 => PASS
+[free -> not created     ] expect=33557771, actual=33557771 => PASS
+[expired -> OK           ] expect=0, actual=0 => PASS
+[state pre created|expired] expect=136, actual=136 => PASS
+[created -> unstart      ] expect=33557772, actual=33557772 => PASS
+[running stop OK         ] expect=0, actual=0 => PASS
+[state created           ] expect=2, actual=2 => PASS
+
+OsSwTmrStopTimer Pass-Rate: 100.00% (7/7)
+
+
+--- stderr ---
+test_OsSwTmrStopTimer.c: In function 'main':
+test_OsSwTmrStopTimer.c:44:5: warning: implicit declaration of function 'OsSwTmrStart'; did you mean 'OsSwTmrStop'? [-Wimplicit-function-declaration]
+   44 |     OsSwTmrStart(&arr[1], 30);
+      |     ^~~~~~~~~~~~
+      |     OsSwTmrStop
+
+
+

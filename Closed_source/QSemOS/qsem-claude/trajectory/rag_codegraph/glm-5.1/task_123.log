@@ -1,0 +1,71 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is in place at `src/core/kernel/task/smp/prt_task.c:40-50`. Here's what it does:
+
+1. **`OS_MHOOK_ACTIVATE_PARA0(OS_HOOK_IDLE_PERIOD)`** — fires the idle-period hook so monitoring/tracing can observe idle entry
+2. **Reads `g_taskCoreSleep` into a local** — avoids a TOCTOU race on the global pointer
+3. **If non-NULL, calls `coreSleep()`** — lets the platform enter a low-power CPU sleep state during idle
+
+This matches the pattern already used by the sibling hook in `OsTskIdleBgd` (`OS_SHOOK_ACTIVATE_PARA0(OS_HOOK_IDLE_PREFIX)`), and is called in a tight loop from that function.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/task/smp/prt_task.c
++++ src/core/kernel/task/smp/prt_task.c
+@@ -39,7 +39,14 @@
+  */
+ OS_SEC_L2_TEXT void OsIdleTaskExe(void)
+ {
+-    /* MASKED - implement this function */
++    OsVoidFunc coreSleep;
++
++    OS_MHOOK_ACTIVATE_PARA0(OS_HOOK_IDLE_PERIOD);
++
++    coreSleep = g_taskCoreSleep;
++    if (coreSleep != NULL) {
++        coreSleep();
++    }
+ }
+ OS_SEC_L2_TEXT void OsTskIdleBgd(void)
+ {
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    OsVoidFunc coreSleep;
+
+    OS_MHOOK_ACTIVATE_PARA0(OS_HOOK_IDLE_PERIOD);
+
+    coreSleep = g_taskCoreSleep;
+    if (coreSleep != NULL) {
+        coreSleep();
+    }
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I../../common -I.  -o test_OsIdleTaskExe test_OsIdleTaskExe.c test_stubs.c notifier_test_stubs.c
+ln -sf test_OsIdleTaskExe test
+PASS: NULL coreSleep no call (expected 0, got 0)
+PASS: dummy called once (expected 1, got 1)
+PASS: dummy called twice (expected 2, got 2)
+PASS: no increment after NULL (expected 2, got 2)
+PASS: called after reassign (expected 3, got 3)
+
+=== Test Summary ===
+Passes: 5
+Failures: 0
+All tests passed!
+
+--- stderr ---
+
+
+

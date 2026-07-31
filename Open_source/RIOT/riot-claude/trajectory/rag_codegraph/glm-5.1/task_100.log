@@ -1,0 +1,119 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation follows the established patterns in the file:
+
+1. **Lock mutex** at entry, unlock at all exit paths
+2. **Validate inputs** — `dst`, `next_hop`, and `next_hop_size` must not be NULL (returns `-EFAULT`)
+3. **Find the entry** using `fib_find_entry` — accepts both exact matches (ret=1) and prefix matches (ret=0)
+4. **Extract next hop info** — populates `iface_id` and `next_hop_flags` if the caller provided non-NULL pointers, then uses `universal_address_get_address` to copy the next hop address (returns `-ENOBUFS` if the buffer is too small)
+5. **Signal routing protocols** on unreachable destination using `fib_signal_rp`, then return `-EHOSTUNREACH`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/network_layer/fib/fib.c
++++ sys/net/network_layer/fib/fib.c
+@@ -494,7 +494,41 @@
+                      uint32_t *next_hop_flags, uint8_t *dst, size_t dst_size,
+                      uint32_t dst_flags)
+ {
+-    /* MASKED - implement this function */
++    mutex_lock(&(table->mtx_access));
++    DEBUG("[fib_get_next_hop]\n");
++
++    if ((dst == NULL) || (next_hop == NULL) || (next_hop_size == NULL)) {
++        mutex_unlock(&(table->mtx_access));
++        return -EFAULT;
++    }
++
++    size_t count = 1;
++    fib_entry_t *entry[count];
++
++    int ret = fib_find_entry(table, dst, dst_size, &(entry[0]), &count);
++
++    if (ret >= 0) {
++        if (iface_id != NULL) {
++            *iface_id = entry[0]->iface_id;
++        }
++
++        if (next_hop_flags != NULL) {
++            *next_hop_flags = entry[0]->next_hop_flags;
++        }
++
++        if (universal_address_get_address(entry[0]->next_hop, next_hop, next_hop_size) == NULL) {
++            mutex_unlock(&(table->mtx_access));
++            return -ENOBUFS;
++        }
++    }
++    else {
++        fib_signal_rp(table, FIB_MSG_RP_SIGNAL_UNREACHABLE_DESTINATION, dst, dst_size, dst_flags);
++        mutex_unlock(&(table->mtx_access));
++        return -EHOSTUNREACH;
++    }
++
++    mutex_unlock(&(table->mtx_access));
++    return 0;
+ }
+ 
+ int fib_get_destination_set(fib_table_t *table, uint8_t *prefix,
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-fib
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/div
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/frac
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/network_layer/fib
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/universal_address
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/ztimer64
+   text	   data	    bss	    dec	    hex	filename
+ 127933	  37800	  80456	 246189	  3c1ad	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..................
+fib_tests.test_fib_18_get_next_hop_invalid_parameters (tests/unittests/tests-fib/tests-fib.c 806) exp -22 was -14
+.
+fib_tests.test_fib_19_default_gateway (tests/unittests/tests-fib/tests-fib.c 863) exp 0 was -113
+.
+fib_tests.test_fib_20_replace_prefix (tests/unittests/tests-fib/tests-fib.c 941) exp 0 was -113
+
+run 20 failures 3
+
+native: exiting
+
+--- stderr ---
+==393==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffe2b0c1000; bottom 0x00000043b000; size: 0x7ffe2ac86000 (140729616195584)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

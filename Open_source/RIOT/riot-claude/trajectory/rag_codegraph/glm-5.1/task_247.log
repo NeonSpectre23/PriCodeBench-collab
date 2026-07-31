@@ -1,0 +1,140 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's how `rtc_localtime` works as the inverse of `rtc_mktime`:
+
+1. **Extract time-of-day**: Split the timestamp into seconds, minutes, and hours using successive division (matching how `rtc_mktime` composes them with `MINUTE`/`HOUR`/`DAY` constants).
+
+2. **Find the year**: The remaining value is days since epoch. Estimate the year as `RIOT_EPOCH + days / 365`, then adjust up or down by comparing against `_leap_years_since_epoch`-based day counts (matching the year computation in `rtc_mktime`). The estimate is always within 1 year, so the loops run at most 1-2 iterations.
+
+3. **Find month and day**: Subtract the completed year's days, then iterate through months using `_month_length` to find the month and day-of-month.
+
+4. **Set `struct tm` fields**: `tm_mday` is 1-indexed, `tm_mon` is 0-indexed, `tm_year` is years since 1900 — all consistent with the conventions used by `rtc_mktime` and `rtc_tm_normalize`.
+
+5. **`RTC_NORMALIZE_COMPAT`**: When enabled, `tm_yday` and `tm_wday` are populated using the existing `_yday` and `_wday` helpers, matching the pattern in `rtc_tm_normalize`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/rtc_utils/rtc_utils.c
++++ sys/rtc_utils/rtc_utils.c
+@@ -195,7 +195,69 @@
+ 
+ void rtc_localtime(uint32_t time, struct tm *t)
+ {
+-    /* MASKED - implement this function */
++    memset(t, 0, sizeof(*t));
++
++    t->tm_sec = time % MINUTE;
++    time /= MINUTE;
++
++    t->tm_min = time % 60;
++    time /= 60;
++
++    t->tm_hour = time % 24;
++    time /= 24;
++
++    /* time is now the number of days since the epoch */
++    unsigned year = RIOT_EPOCH + time / 365;
++
++    /* adjust if the estimate overshot */
++    while (1) {
++        unsigned leap_years = _leap_years_since_epoch(year);
++        unsigned common_years = (year - RIOT_EPOCH) - leap_years;
++        unsigned days_to_year = leap_years * 366 + common_years * 365;
++
++        if (days_to_year <= time) {
++            break;
++        }
++        --year;
++    }
++
++    /* adjust if the estimate undershot */
++    while (1) {
++        unsigned leap_years = _leap_years_since_epoch(year + 1);
++        unsigned common_years = (year + 1 - RIOT_EPOCH) - leap_years;
++        unsigned days_to_next = leap_years * 366 + common_years * 365;
++
++        if (days_to_next > time) {
++            break;
++        }
++        ++year;
++    }
++
++    /* subtract days from completed years */
++    unsigned leap_years = _leap_years_since_epoch(year);
++    unsigned common_years = (year - RIOT_EPOCH) - leap_years;
++    time -= (leap_years * 366 + common_years * 365);
++
++    /* time is now the day of year (0-indexed) — find month and day */
++    int month = 0;
++    while (1) {
++        int days_in_month = _month_length(month, year);
++
++        if ((int)time < days_in_month) {
++            break;
++        }
++        time -= days_in_month;
++        ++month;
++    }
++
++    t->tm_mday = time + 1;
++    t->tm_mon = month;
++    t->tm_year = year - 1900;
++
++#if RTC_NORMALIZE_COMPAT
++    t->tm_yday = _yday(t->tm_mday, t->tm_mon, year);
++    t->tm_wday = _wday(t->tm_mday, t->tm_mon, year);
++#endif
+ }
+ 
+ #define RETURN_IF_DIFFERENT(a, b, member)   \
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-rtc
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/libc
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/rtc_utils
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  91751	  32088	  78120	 201959	  314e7	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..........
+OK (10 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff1db9f000; bottom 0x000000430000; size: 0x7fff1d76f000 (140733687721984)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

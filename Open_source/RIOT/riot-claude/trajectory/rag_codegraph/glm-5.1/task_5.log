@@ -1,0 +1,83 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation calls `event_thread_init_multi` for each of the three priority levels (HIGHEST, MEDIUM, LOWEST), passing:
+
+- The corresponding queue from `event_thread_queues[]`
+- 1 queue per thread (each priority level has its own thread/queue)
+- The static stack buffer and its size
+- The thread priority constant
+
+This matches the existing pattern where `event_thread_init_multi` initializes the queue detached, then spawns a handler thread that claims the queue and runs `event_loop_multi`.!
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/event/thread.c
++++ sys/event/thread.c
+@@ -99,5 +99,13 @@
+ 
+ void auto_init_event_thread(void)
+ {
+-    /* MASKED - implement this function */
++    event_thread_init_multi(&event_thread_queues[EVENT_QUEUE_PRIO_HIGHEST], 1,
++                            _evq_highest_stack, sizeof(_evq_highest_stack),
++                            EVENT_THREAD_HIGHEST_PRIO);
++    event_thread_init_multi(&event_thread_queues[EVENT_QUEUE_PRIO_MEDIUM], 1,
++                            _evq_medium_stack, sizeof(_evq_medium_stack),
++                            EVENT_THREAD_MEDIUM_PRIO);
++    event_thread_init_multi(&event_thread_queues[EVENT_QUEUE_PRIO_LOWEST], 1,
++                            _evq_lowest_stack, sizeof(_evq_lowest_stack),
++                            EVENT_THREAD_LOWEST_PRIO);
+ }
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-bhp_event
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/bhp
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/event
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  77522	  31888	 127680	 237090	  39e22	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..
+OK (2 tests)
+
+native: exiting
+
+--- stderr ---
+==338==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd26c63000; bottom 0x00000042d000; size: 0x7ffd26836000 (140725249597440)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+==338==WARNING: ASan doesn't fully support makecontext/swapcontext functions and may produce false positives in some cases!
+
+
+

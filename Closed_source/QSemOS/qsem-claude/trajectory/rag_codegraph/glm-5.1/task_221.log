@@ -1,0 +1,107 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation follows the pattern established by the surrounding code:
+
+- **`PRT_TaskLockNoIntLock`** (line 185): just calls `OS_TSK_LOCK()` — no interrupt management
+- **`PRT_TaskIrqLock`** (line 197-203): locks interrupts, locks task scheduling, returns the saved interrupt state for the caller to restore later
+- **`PRT_TaskLock`** (now implemented): locks interrupts, locks task scheduling, then immediately restores interrupts — this is the standard "convenience" variant that handles interrupt save/restore internally while keeping the task lock held
+
+This is symmetric with `PRT_TaskUnlock`, which re-acquires the interrupt lock before calling `OsTaskIrqUnlock` to decrement the lock and potentially trigger a reschedule.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/task/smp/prt_task_lock.c
++++ src/core/kernel/task/smp/prt_task_lock.c
+@@ -189,7 +189,11 @@
+  */
+ OS_SEC_L0_TEXT void PRT_TaskLock(void)
+ {
+-    /* MASKED - implement this function */
++    uintptr_t intSave;
++
++    intSave = OsIntLock();
++    OS_TSK_LOCK();
++    OsIntRestore(intSave);
+ }
+ OS_SEC_L0_TEXT uintptr_t PRT_TaskIrqLock(void)
+ {
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    uintptr_t intSave;
+
+    intSave = OsIntLock();
+    OS_TSK_LOCK();
+    OsIntRestore(intSave);
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_PRT_TaskLock.c common_test.c
+===== PRT_TaskLock =====
+[uniTaskLock==1] expect=1 actual=1 -> PASS
+[OsIntLock called] expect=1 actual=1 -> PASS
+[OsIntRestore called] expect=1 actual=1 -> PASS
+[uniTaskLock==2] expect=2 actual=2 -> PASS
+[restore arg matches] expect=101 actual=101 -> PASS
+[schedule_fast not called] expect=0 actual=0 -> PASS
+[uniTaskLock==3] expect=3 actual=3 -> PASS
+Pass-Rate: 100.00% (7/7)
+
+--- stderr ---
+In file included from prt_task_internal.h:2,
+                 from test_PRT_TaskLock.c:2:
+auto_stub.h:1265:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1265 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1264:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1264 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1263:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1263 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1262:14: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+ 1262 | static void *g_runningTask = NULL;
+      |              ^~~~~~~~~~~~~
+auto_stub.h:1261:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1261 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1260:13: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1260 | static char g_runQueue[256];  /* placeholder */
+      |             ^~~~~~~~~~
+auto_stub.h:1259:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1259 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:1258:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1258 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1257:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1257 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1256:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1256 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1255:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1255 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1254:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1254 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1253:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1253 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1252:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1252 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

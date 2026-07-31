@@ -1,0 +1,152 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `OsLogUpdateTail` does:
+
+- **Atomic tail advancement**: Loops until it can atomically update the shared memory tail pointer, using a lock + compare-and-swap pattern to avoid races in SMP configurations.
+- **Buffer-full detection**: Returns `-1` when `tail < head` (corrupted state) or `tail >= head + BUFFER_BLOCK_NUM` (buffer full).
+- **U32 wrap-around handling**: When `head` is near `U32_MAX`, temporarily shifts both head and tail by `2 * BUFFER_BLOCK_NUM` so the range check remains correct despite counter overflow.
+- **Success path**: Acquires the lock, verifies tail hasn't changed since the read, increments it, stores the old tail via `*tail`, and returns `0`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/utility/log/prt_log.c
++++ src/utility/log/prt_log.c
+@@ -169,7 +169,35 @@
+ 
+ static OS_SEC_L2_TEXT U32 OsLogUpdateTail(U32 *tail)
+ {
+-    /* MASKED - implement this function */
++    uintptr_t intSave;
++    U32 currHead, currTail;
++    bool isOverflow;
++    volatile U32 *const tailPtr = (U32 *)(g_logMemBase + TAIL_PTR_OFFSET);
++
++    while (1) {
++        isOverflow = false;
++        OsLogGetTailAndHead(&currHead, &currTail);
++        if (currHead > U32_MAX - BUFFER_BLOCK_NUM) {
++            isOverflow = true;
++            currTail += 2 * BUFFER_BLOCK_NUM;
++            currHead += 2 * BUFFER_BLOCK_NUM;
++        }
++        if (currTail < currHead || currTail >= currHead + BUFFER_BLOCK_NUM) {
++            return -1;
++        }
++        if (isOverflow) {
++            currTail -= 2 * BUFFER_BLOCK_NUM;
++        }
++        intSave = OsLogLockOn();
++        M_FENCE();
++        if (currTail == OsAtomicReadU32(tailPtr)) {
++            OsAtomicSetU32(tailPtr, currTail + 1);
++            OsLogLockRestore(intSave);
++            *tail = currTail;
++            return 0;
++        }
++        OsLogLockRestore(intSave);
++    }
+ }
+ 
+ static OS_SEC_L2_TEXT U32 OsLog(enum OsLogLevel level, enum OsLogFacility facility, const char *str, size_t strLen)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    uintptr_t intSave;
+    U32 currHead, currTail;
+    bool isOverflow;
+    volatile U32 *const tailPtr = (U32 *)(g_logMemBase + TAIL_PTR_OFFSET);
+
+    while (1) {
+        isOverflow = false;
+        OsLogGetTailAndHead(&currHead, &currTail);
+        if (currHead > U32_MAX - BUFFER_BLOCK_NUM) {
+            isOverflow = true;
+            currTail += 2 * BUFFER_BLOCK_NUM;
+            currHead += 2 * BUFFER_BLOCK_NUM;
+        }
+        if (currTail < currHead || currTail >= currHead + BUFFER_BLOCK_NUM) {
+            return -1;
+        }
+        if (isOverflow) {
+            currTail -= 2 * BUFFER_BLOCK_NUM;
+        }
+        intSave = OsLogLockOn();
+        M_FENCE();
+        if (currTail == OsAtomicReadU32(tailPtr)) {
+            OsAtomicSetU32(tailPtr, currTail + 1);
+            OsLogLockRestore(intSave);
+            *tail = currTail;
+            return 0;
+        }
+        OsLogLockRestore(intSave);
+    }
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsLogUpdateTail.c
+[CASE] normal returns 0
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+[CASE] outTail equals old tail
+  Expected: 0x1
+  Actual  : 0x1
+  Result  : PASS
+
+[CASE] mem tail advanced
+  Expected: 0x1
+  Actual  : 0x1
+  Result  : PASS
+
+[CASE] tail<head error
+  Expected: 0xFFFFFFFFFFFFFFFF
+  Actual  : 0xFFFFFFFF
+  Result  : PASS
+
+[CASE] >=head+N error
+  Expected: 0xFFFFFFFFFFFFFFFF
+  Actual  : 0xFFFFFFFF
+  Result  : PASS
+
+[CASE] wrap ok
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+[CASE] advance again ok
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+Pass-Rate: 100.00% (7/7)
+
+--- stderr ---
+test_OsLogUpdateTail.c: In function 'print_result':
+test_OsLogUpdateTail.c:41:29: warning: format '%lX' expects argument of type 'long unsigned int', but argument 2 has type 'long long int' [-Wformat=]
+   41 |     printf("  Expected: 0x%lX\n", (long long)expected);
+      |                           ~~^     ~~~~~~~~~~~~~~~~~~~
+      |                             |     |
+      |                             |     long long int
+      |                             long unsigned int
+      |                           %llX
+test_OsLogUpdateTail.c:42:29: warning: format '%lX' expects argument of type 'long unsigned int', but argument 2 has type 'long long int' [-Wformat=]
+   42 |     printf("  Actual  : 0x%lX\n", (long long)((U32)actual));
+      |                           ~~^     ~~~~~~~~~~~~~~~~~~~~~~~~
+      |                             |     |
+      |                             |     long long int
+      |                             long unsigned int
+      |                           %llX
+
+
+

@@ -1,0 +1,101 @@
+============================================================
+=== Claude Session ===
+============================================================
+The function is implemented. Here's what it does:
+
+- **No chunk started** (`cur_start == NULL`): returns 0 immediately.
+- **`keep == true`**: tries to find a free slot via `_get_free_chunk()`. If none available, falls through to discard.
+- **Discard path** (`idx < 0`): rewinds `cur` back to `cur_start`, clears the protect pointer if it was pointing to this discarded chunk, and clears `cur_start`.
+- **Store path**: records the chunk's start pointer and computed length (`_get_cur_len`) into the free slot, clears `cur_start`, and returns the chunk length.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/chunked_ringbuffer/chunked_ringbuffer.c
++++ sys/chunked_ringbuffer/chunked_ringbuffer.c
+@@ -89,7 +89,35 @@
+ 
+ unsigned crb_end_chunk(chunk_ringbuf_t *rb, bool keep)
+ {
+-    /* MASKED - implement this function */
++    int idx;
++
++    /* no chunk was started */
++    if (rb->cur_start == NULL) {
++        return 0;
++    }
++
++    if (keep) {
++        idx = _get_free_chunk(rb);
++    } else {
++        idx = -1;
++    }
++
++    /* discard chunk */
++    if (idx < 0) {
++        if (rb->protect == rb->cur_start) {
++            rb->protect = NULL;
++        }
++        rb->cur = rb->cur_start;
++        rb->cur_start = NULL;
++        return 0;
++    }
++
++    /* store complete chunk */
++    rb->chunk_start[idx] = rb->cur_start;
++    rb->chunk_len[idx] = _get_cur_len(rb);
++    rb->cur_start = NULL;
++
++    return rb->chunk_len[idx];
+ }
+ 
+ bool crb_get_chunk_size(chunk_ringbuf_t *rb, size_t *len)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-chunked_ringbuffer
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/chunked_ringbuffer
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+  83840	  32600	  78120	 194560	  2f800	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..
+OK (2 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc8549e000; bottom 0x00000042e000; size: 0x7ffc85070000 (140722540314624)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

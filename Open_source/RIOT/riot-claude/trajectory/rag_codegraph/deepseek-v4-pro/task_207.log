@@ -1,0 +1,95 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation follows the same pattern as `ipv6_addr_init_prefix` but operates on the tail of the address:
+
+1. Clamps `bits` to 128 if exceeded
+2. Copies `bytes = bits / 8` full bytes from `iid` into the tail of `out` (`&out->u8[16 - bytes]`)
+3. If there's a remainder `bits % 8`, takes the top `rem` bits of `iid[bytes]` and places them in the bottom `rem` bits of `out->u8[16 - bytes - 1]`
+
+For typical use (64-bit IID), it copies `iid[0..7]` → `out->u8[8..15]`, matching the behavior of `ipv6_addr_set_aiid`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/network_layer/ipv6/addr/ipv6_addr.c
++++ sys/net/network_layer/ipv6/addr/ipv6_addr.c
+@@ -91,7 +91,26 @@
+ 
+ void ipv6_addr_init_iid(ipv6_addr_t *out, const uint8_t *iid, uint8_t bits)
+ {
+-    /* MASKED - implement this function */
++    uint8_t bytes;
++
++    if (bits > 128) {
++        bits = 128;
++    }
++
++    bytes = bits / 8;
++
++    if (bytes) {
++        memcpy(&out->u8[16 - bytes], iid, bytes);
++    }
++
++    if (bits % 8) {
++        uint8_t rem = bits % 8;
++        uint8_t shift = 8 - rem;
++        uint8_t mask = (1 << rem) - 1;
++
++        out->u8[16 - bytes - 1] &= ~mask;
++        out->u8[16 - bytes - 1] |= iid[bytes] >> shift;
++    }
+ }
+ 
+ char *ipv6_addr_split_str(char *addr_str, char separator)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-ipv6_addr
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+ 193887	  41928	  78152	 313967	  4ca6f	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..................................................
+ipv6_addr_tests.test_ipv6_addr_init_iid (tests/unittests/tests-ipv6_addr/tests-ipv6_addr.c 603) exp 1 was 0
+..........................................
+run 92 failures 1
+
+native: exiting
+
+--- stderr ---
+==331==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fffaddc3000; bottom 0x00000044c000; size: 0x7fffad977000 (140736105771008)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

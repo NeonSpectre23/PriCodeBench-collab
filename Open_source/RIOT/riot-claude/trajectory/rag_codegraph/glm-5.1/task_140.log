@@ -1,0 +1,169 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of the logic:
+
+**`gnrc_ipv6_nib_ft_add`** adds a route to the forwarding table:
+
+1. **Validation**: Returns `-EINVAL` if `iface == 0` (per header doc: "May not be 0") or if `next_hop == NULL` for either route type.
+
+2. **Default route** (`dst == NULL || dst_len == 0 || dst is unspecified`): Uses `_nib_drl_add()` to add a default router list entry, then sets a `GNRC_IPV6_NIB_RTR_TIMEOUT` event if `ltime != 0`. This mirrors how `nib.c:772-775` handles router advertisements.
+
+3. **Specific route** (guarded by `CONFIG_GNRC_IPV6_NIB_ROUTER`): Uses `_nib_ft_add()` to create an off-link entry with `_FT` mode, then sets a `GNRC_IPV6_NIB_ROUTE_TIMEOUT` event if `ltime != 0`. Without the router config, specific routes return `-EINVAL`.
+
+4. **Returns**: 0 on success, `-EINVAL` for bad params, `-ENOMEM` if no space — matching the header contract.
+
+The default route lifetime convention (`ltime == 0` means infinite) matches the RIO handler in `nib.c:1805-1806` where `UINT32_MAX` lifetime is translated to `0` before calling this function.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/gnrc/network_layer/ipv6/nib/nib_ft.c
++++ sys/net/gnrc/network_layer/ipv6/nib/nib_ft.c
+@@ -38,7 +38,55 @@
+                          const ipv6_addr_t *next_hop, unsigned iface,
+                          uint32_t ltime)
+ {
+-    /* MASKED - implement this function */
++    int res = 0;
++
++    if (iface == 0) {
++        return -EINVAL;
++    }
++    _nib_acquire();
++    if ((dst == NULL) || (dst_len == 0) || ipv6_addr_is_unspecified(dst)) {
++        _nib_dr_entry_t *dr;
++
++        if (next_hop == NULL) {
++            res = -EINVAL;
++            goto out;
++        }
++        dr = _nib_drl_add(next_hop, iface);
++        if (dr == NULL) {
++            res = -ENOMEM;
++            goto out;
++        }
++        if (ltime != 0) {
++            _evtimer_add(dr, GNRC_IPV6_NIB_RTR_TIMEOUT, &dr->rtr_timeout,
++                         ltime * MS_PER_SEC);
++        }
++    }
++#if IS_ACTIVE(CONFIG_GNRC_IPV6_NIB_ROUTER)
++    else {
++        _nib_offl_entry_t *offl;
++
++        if (next_hop == NULL) {
++            res = -EINVAL;
++            goto out;
++        }
++        offl = _nib_ft_add(next_hop, iface, dst, dst_len);
++        if (offl == NULL) {
++            res = -ENOMEM;
++            goto out;
++        }
++        if (ltime != 0) {
++            _evtimer_add(offl, GNRC_IPV6_NIB_ROUTE_TIMEOUT, &offl->route_timeout,
++                         ltime * MS_PER_SEC);
++        }
++    }
++#else
++    else {
++        res = -EINVAL;
++    }
++#endif
++out:
++    _nib_release();
++    return res;
+ }
+ 
+ void gnrc_ipv6_nib_ft_del(const ipv6_addr_t *dst, unsigned dst_len)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-gnrc_ipv6_nib
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/event
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/evtimer
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/sys/frac
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/luid
+"make" -C /workspace/sys/net/crosslayer/inet_csum
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/sys/net/link_layer/l2util
+"make" -C /workspace/sys/net/netif
+"make" -C /workspace/sys/net/network_layer/icmpv6
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/net/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/gnrc/netapi
+"make" -C /workspace/sys/random
+"make" -C /workspace/sys/net/gnrc/netif
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/net/gnrc/netreg
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/net/gnrc/network_layer/icmpv6
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/hdr
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/nib
+"make" -C /workspace/sys/net/gnrc/netif/hdr
+"make" -C /workspace/sys/net/gnrc/network_layer/ndp
+"make" -C /workspace/sys/net/gnrc/network_layer/sixlowpan/nd
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+   text	   data	    bss	    dec	    hex	filename
+ 313052	  72304	  92296	 477652	  749d4	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..........................................................................................................
+tests.test_nib_ft_add__ENOMEM_diff_dst (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 247) exp 0 was -22
+.
+tests.test_nib_ft_add__ENOMEM_diff_dst_len (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 266) exp 0 was -22
+.
+tests.test_nib_ft_add__ENOMEM_diff_dst_dst_len (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 286) exp 0 was -22
+....
+tests.test_nib_ft_add__ENOMEM_diff_dst_iface (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 371) exp 0 was -22
+.
+tests.test_nib_ft_add__ENOMEM_diff_dst_len_iface (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 393) exp 0 was -22
+.
+tests.test_nib_ft_add__ENOMEM_diff_dst_dst_len_iface (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 415) exp 0 was -22
+.....
+tests.test_nib_ft_add__success_overwrite_unspecified (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 535) exp 0 was -22
+..
+tests.test_nib_ft_add__success_dr (tests/unittests/tests-gnrc_ipv6_nib/tests-gnrc_ipv6_nib-ft.c 586) exp 1 was 0
+...............................
+run 152 failures 8
+
+native: exiting
+
+--- stderr ---
+==602==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fffea152000; bottom 0x000000470000; size: 0x7fffe9ce2000 (140737115987968)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

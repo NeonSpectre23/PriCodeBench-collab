@@ -1,0 +1,92 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's how it works:
+
+- Loops calling `isrpipe_read_timeout` for remaining bytes, advancing the buffer pointer each iteration
+- Each call creates a fresh timer — so the timeout resets as soon as data arrives (matching the doc's "each time a byte or burst of bytes is received, the timeout is reset")
+- On timeout: if at least some bytes were already read, returns that partial count (data is in the buffer as documented). If zero bytes were read, returns `-ETIMEDOUT`
+- Returns total bytes read once `count` bytes have been accumulated
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/isrpipe/read_timeout/read_timeout.c
++++ sys/isrpipe/read_timeout/read_timeout.c
+@@ -60,5 +60,19 @@
+ 
+ int isrpipe_read_all_timeout(isrpipe_t *isrpipe, uint8_t *buffer, size_t count, uint32_t timeout)
+ {
+-    /* MASKED - implement this function */
++    size_t total = 0;
++
++    while (total < count) {
++        int res = isrpipe_read_timeout(isrpipe, buffer + total, count - total,
++                                       timeout);
++        if (res < 0) {
++            if (total > 0) {
++                return total;
++            }
++            return res;
++        }
++        total += res;
++    }
++
++    return total;
+ }
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-isrpipe
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/frac
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/isrpipe
+"make" -C /workspace/sys/isrpipe/read_timeout
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/tsrb
+"make" -C /workspace/sys/ztimer
+   text	   data	    bss	    dec	    hex	filename
+  95202	  34296	  82728	 212226	  33d02	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+........
+isrpipe_tests.test_read_all_timeout (tests/unittests/tests-isrpipe/tests-isrpipe-read_timeout.c 79) exp -110 was 1
+
+run 8 failures 1
+
+native: exiting
+
+--- stderr ---
+==384==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffdef2a1000; bottom 0x000000431000; size: 0x7ffdeee70000 (140728611569664)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+==384==WARNING: ASan doesn't fully support makecontext/swapcontext functions and may produce false positives in some cases!
+
+
+

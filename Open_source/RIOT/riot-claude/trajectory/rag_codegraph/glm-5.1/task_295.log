@@ -1,0 +1,193 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation looks correct. Here's a summary of the key aspects of `thread_create`:
+
+1. **Parameter validation** - Returns `-EINVAL` for invalid priority (>= SCHED_PRIO_LEVELS) or stacksize too small (< THREAD_STACKSIZE_MINIMUM = sizeof(thread_t))
+
+2. **PID allocation** - Finds a free slot in `sched_threads[]`, returns `-EOVERFLOW` if none available
+
+3. **Stack alignment** - Aligns the stack pointer to `alignof(thread_t)`, then places the `thread_t` struct at the beginning of the stack, reducing the available stack size accordingly
+
+4. **Stack canaries** - When DEVELHELP or SCHED_TEST_STACK is enabled and THREAD_CREATE_NO_STACKTEST is not set, fills the stack with canary values (`*stackp = (uintptr_t)stackp`) for overflow detection
+
+5. **Thread initialization** - Sets up `sp` via `thread_stack_init`, initializes all `thread_t` fields conditionally based on enabled modules (thread flags, messaging, TLS, stack guarding, etc.)
+
+6. **Scheduler registration** - Adds the thread to `sched_threads[]`, increments `sched_num_threads`, sets status to `STATUS_SLEEPING` or `STATUS_PENDING` via `sched_set_status`
+
+7. **Yield behavior** - Restores interrupts, then calls `sched_switch()` only if the thread is not sleeping and THREAD_CREATE_WOUT_YIELD is not set
+
+
+============================================================
+=== Diff ===
+============================================================
+--- core/thread.c
++++ core/thread.c
+@@ -233,7 +233,117 @@
+                            int flags, thread_task_func_t function, void *arg,
+                            const char *name)
+ {
+-    /* MASKED - implement this function */
++#ifdef DEVELHELP
++    int total_stacksize = stacksize;
++#endif
++
++    if (priority >= SCHED_PRIO_LEVELS) {
++        return -EINVAL;
++    }
++
++    if (stacksize < (int)THREAD_STACKSIZE_MINIMUM) {
++        return -EINVAL;
++    }
++
++    unsigned state = irq_disable();
++
++    /* Find a free PID slot */
++    kernel_pid_t pid = KERNEL_PID_UNDEF;
++    for (int i = KERNEL_PID_FIRST; i <= KERNEL_PID_LAST; i++) {
++        if (sched_threads[i] == NULL) {
++            pid = (kernel_pid_t)i;
++            break;
++        }
++    }
++
++    if (pid == KERNEL_PID_UNDEF) {
++        irq_restore(state);
++        return -EOVERFLOW;
++    }
++
++    /* Align stack to alignof(thread_t) */
++    uintptr_t misalignment = (uintptr_t)stack % alignof(thread_t);
++    if (misalignment) {
++        misalignment = alignof(thread_t) - misalignment;
++        stack += misalignment;
++        stacksize -= misalignment;
++    }
++
++    /* Allocate thread_t at the beginning of the stack */
++    thread_t *cb = (thread_t *)stack;
++    stack += sizeof(thread_t);
++    stacksize -= sizeof(thread_t);
++
++    /* Align stacksize to word boundary */
++    stacksize -= stacksize % alignof(uintptr_t);
++
++#if defined(DEVELHELP) || IS_ACTIVE(SCHED_TEST_STACK)
++    if (!(flags & THREAD_CREATE_NO_STACKTEST)) {
++        uintptr_t *stackp = (uintptr_t *)(uintptr_t)stack;
++        while ((uintptr_t)stackp < (uintptr_t)stack + stacksize) {
++            *stackp++ = (uintptr_t)stackp;
++        }
++    }
++#endif
++
++    cb->sp = thread_stack_init(function, arg, stack, stacksize);
++
++    cb->priority = priority;
++    cb->pid = pid;
++    cb->status = STATUS_STOPPED;
++
++#if defined(DEVELHELP) || IS_ACTIVE(SCHED_TEST_STACK) \
++    || defined(MODULE_MPU_STACK_GUARD)
++    cb->stack_start = stack;
++#endif
++
++#if defined(CONFIG_THREAD_NAMES)
++    cb->name = name;
++#endif
++
++#if defined(DEVELHELP)
++    cb->stack_size = total_stacksize;
++#endif
++
++#if defined(MODULE_CORE_THREAD_FLAGS)
++    cb->flags = 0;
++#endif
++
++#if defined(MODULE_CORE_MSG) || defined(MODULE_CORE_THREAD_FLAGS) \
++    || defined(MODULE_CORE_MBOX)
++    cb->wait_data = NULL;
++#endif
++
++#if defined(MODULE_CORE_MSG)
++    cb->msg_waiters.next = NULL;
++    cib_init(&(cb->msg_queue), 0);
++    cb->msg_array = NULL;
++#endif
++
++#ifdef PICOLIBC_TLS
++    cb->tls = _tls_alloc();
++#endif
++
++    sched_threads[pid] = cb;
++    sched_num_threads++;
++
++    DEBUG("thread_create(): created thread %s (PID %" PRIkernel_pid ").\n",
++          name, pid);
++
++    if (flags & THREAD_CREATE_SLEEPING) {
++        sched_set_status(cb, STATUS_SLEEPING);
++    }
++    else {
++        sched_set_status(cb, STATUS_PENDING);
++    }
++
++    irq_restore(state);
++
++    if (!(flags & THREAD_CREATE_SLEEPING) && !(flags & THREAD_CREATE_WOUT_YIELD)) {
++        sched_switch(priority);
++    }
++
++    return pid;
+ }
+ 
+ static const char *state_names[STATUS_NUMOF] = {
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-bhp_msg
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/bhp
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+  78906	  31808	  94720	 205434	  3227a	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...
+OK (3 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff1cb06000; bottom 0x00000042d000; size: 0x7fff1c6d9000 (140733670330368)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+==325==WARNING: ASan doesn't fully support makecontext/swapcontext functions and may produce false positives in some cases!
+
+
+

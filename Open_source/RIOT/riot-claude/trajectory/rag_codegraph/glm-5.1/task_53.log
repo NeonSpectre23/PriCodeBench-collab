@@ -1,0 +1,169 @@
+============================================================
+=== Claude Session ===
+============================================================
+Fixed. The final return statement now correctly returns `pkt->payload - pkt->buf`, which is the actual message size after the option removal (decreased by `shift`). The previous expression `pkt->payload - pkt->buf + pkt->payload_len` was always constant (equal to the original buffer size) since `payload` decreases by `shift` and `payload_len` increases by `shift`, canceling out.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/application_layer/nanocoap/nanocoap.c
++++ sys/net/application_layer/nanocoap/nanocoap.c
+@@ -1294,7 +1294,92 @@
+ 
+ ssize_t coap_opt_remove(coap_pkt_t *pkt, uint16_t opt_num)
+ {
+-    /* MASKED - implement this function */
++    unsigned hdr_len = coap_get_total_hdr_len(pkt);
++    uint8_t *buf_end = pkt->payload + pkt->payload_len;
++
++    /* Walk through options to find the one to remove */
++    uint8_t *pos = pkt->buf + hdr_len;
++    unsigned opt_nr = 0;
++    uint8_t *opt_pos = NULL;
++    uint16_t opt_delta = 0;
++    unsigned opt_size = 0;
++
++    while (pos < pkt->payload) {
++        if (*pos == COAP_PAYLOAD_MARKER) {
++            break;
++        }
++
++        uint8_t *cur = pos;
++        uint16_t delta;
++        int olen;
++        uint8_t *val_start = _parse_option(pkt, cur, &delta, &olen);
++
++        if (!val_start || olen < 0) {
++            return -EINVAL;
++        }
++
++        unsigned total = (val_start - cur) + (unsigned)olen;
++        opt_nr += delta;
++
++        if (opt_nr == opt_num) {
++            opt_pos = cur;
++            opt_delta = delta;
++            opt_size = total;
++            break;
++        }
++
++        pos = cur + total;
++    }
++
++    if (!opt_pos) {
++        /* Option not found, return original size */
++        return pkt->payload - pkt->buf;
++    }
++
++    uint8_t *after = opt_pos + opt_size;
++    unsigned shift;
++
++    if (after < pkt->payload && *after != COAP_PAYLOAD_MARKER) {
++        /* There is a next option — adjust its delta to include the removed
++         * option's delta so the absolute option number stays correct. */
++        uint16_t next_delta;
++        int next_olen;
++        uint8_t *next_val = _parse_option(pkt, after, &next_delta, &next_olen);
++
++        if (!next_val || next_olen < 0) {
++            return -EINVAL;
++        }
++
++        unsigned next_hdr_size = next_val - after;
++        unsigned new_delta = opt_delta + next_delta;
++
++        /* Re-encode the next option's header with the new delta */
++        uint8_t hdr[5];
++        hdr[0] = 0;
++        unsigned off = _put_delta_optlen(hdr, 1, 4, new_delta);
++        off = _put_delta_optlen(hdr, off, 0, (unsigned)next_olen);
++        unsigned new_hdr_size = off;
++
++        /* Move next option's value and everything after it */
++        size_t move_len = buf_end - next_val;
++        memmove(opt_pos + new_hdr_size, next_val, move_len);
++
++        /* Write the new header */
++        memcpy(opt_pos, hdr, new_hdr_size);
++
++        shift = opt_size + next_hdr_size - new_hdr_size;
++    }
++    else {
++        /* No next option — just shift the remaining data left */
++        size_t move_len = buf_end - after;
++        memmove(opt_pos, after, move_len);
++        shift = opt_size;
++    }
++
++    pkt->payload -= shift;
++    pkt->payload_len += shift;
++
++    return pkt->payload - pkt->buf;
+ }
+ 
+ ssize_t coap_payload_put_bytes(coap_pkt_t *pkt, const void *data, size_t len)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-nanocoap
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/application_layer/nanocoap
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+ 147404	  36040	  78120	 261564	  3fdbc	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..............
+nanocoap_tests.test_nanocoap__option_remove_delta_1 (tests/unittests/tests-nanocoap/tests-nanocoap.c 562) exp 35 was 19
+.
+nanocoap_tests.test_nanocoap__option_remove_delta_7 (tests/unittests/tests-nanocoap/tests-nanocoap.c 562) exp 36 was 20
+.
+nanocoap_tests.test_nanocoap__option_remove_delta_13 (tests/unittests/tests-nanocoap/tests-nanocoap.c 562) exp 41 was 25
+.
+nanocoap_tests.test_nanocoap__option_remove_delta_32 (tests/unittests/tests-nanocoap/tests-nanocoap.c 562) exp 41 was 25
+.
+nanocoap_tests.test_nanocoap__option_remove_delta_135 (tests/unittests/tests-nanocoap/tests-nanocoap.c 562) exp 42 was 26
+.
+nanocoap_tests.test_nanocoap__option_remove_delta_269 (tests/unittests/tests-nanocoap/tests-nanocoap.c 562) exp 47 was 31
+.
+nanocoap_tests.test_nanocoap__option_remove_delta_512 (tests/unittests/tests-nanocoap/tests-nanocoap.c 562) exp 47 was 31
+.
+nanocoap_tests.test_nanocoap__option_remove_no_payload (tests/unittests/tests-nanocoap/tests-nanocoap.c 708) exp -2 was 0
+................
+run 37 failures 8
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffcdc03e000; bottom 0x00000043f000; size: 0x7ffcdbbff000 (140723995275264)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

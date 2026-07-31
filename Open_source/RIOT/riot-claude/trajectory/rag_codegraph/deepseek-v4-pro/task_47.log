@@ -1,0 +1,113 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is in place at `sys/net/application_layer/nanocoap/nanocoap.c:1224-1245`.
+
+**What it does:**
+
+1. Uses a stack buffer sized to `CONFIG_NANOCOAP_URI_MAX` (64 bytes) to format the query string
+2. Copies the `key` into the buffer first
+3. If `val_len > 0` (a value is provided), appends `=` followed by the value — producing `"key=value"`
+4. If no value, the option value is just `"key"`
+5. Passes the formatted string to the existing internal `_add_opt_pkt` helper as a `COAP_OPT_URI_QUERY` option
+6. Returns `-ENOSPC` if the formatted string exceeds the buffer size, otherwise returns the number of bytes written to the packet (from `_add_opt_pkt`)
+
+This matches the format expected by `coap_find_uri_query` (line 491), which parses URI query options by looking for a `=` separator between key and value. It also aligns with the inline `coap_opt_add_uri_query` wrapper (line 1669 in the header) that delegates to this function with `strlen()`-based lengths.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/application_layer/nanocoap/nanocoap.c
++++ sys/net/application_layer/nanocoap/nanocoap.c
+@@ -1224,7 +1224,24 @@
+ ssize_t coap_opt_add_uri_query2(coap_pkt_t *pkt, const char *key, size_t key_len,
+                                 const char *val, size_t val_len)
+ {
+-    /* MASKED - implement this function */
++    char query[CONFIG_NANOCOAP_URI_MAX];
++
++    if (key_len > sizeof(query)) {
++        return -ENOSPC;
++    }
++    memcpy(query, key, key_len);
++    size_t query_len = key_len;
++
++    if (val_len) {
++        if ((query_len + 1 + val_len) > sizeof(query)) {
++            return -ENOSPC;
++        }
++        query[query_len++] = '=';
++        memcpy(&query[query_len], val, val_len);
++        query_len += val_len;
++    }
++
++    return _add_opt_pkt(pkt, COAP_OPT_URI_QUERY, query, query_len);
+ }
+ 
+ ssize_t coap_opt_add_opaque(coap_pkt_t *pkt, uint16_t optnum, const void *val, size_t val_len)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-nanocoap
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/application_layer/nanocoap
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+ 147745	  36040	  78120	 261905	  3ff11	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+............
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd2af2f000; bottom 0x00000043f000; size: 0x7ffd2aaf0000 (140725319565312)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==325==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x7854d3b85c44 bp 0x00000043aa20 sp 0x00000043a928 T0)
+==325==The signal is caused by a READ memory access.
+==325==Hint: address points to the zero page.
+    #0 0x7854d3b85c44  (/lib/x86_64-linux-gnu/libc.so.6+0x188c44) (BuildId: 328820b908de8ea1ef79afa8995e302e819163d7)
+    #1 0x40e47d in coap_opt_add_uri_query2 /workspace/sys/net/application_layer/nanocoap/nanocoap.c:1240
+    #2 0x417272 in test_nanocoap__add_uri_query2 /workspace/tests/unittests/tests-nanocoap/tests-nanocoap.c:480
+    #3 0x408c02 in TestCase_run /workspace/sys/embunit/TestCase.c:58
+    #4 0x408a5c in TestCaller_run /workspace/sys/embunit/TestCaller.c:54
+    #5 0x4091b6 in TestRunner_runTest /workspace/sys/embunit/TestRunner.c:99
+    #6 0x41982b in tests_nanocoap /workspace/tests/unittests/tests-nanocoap/tests-nanocoap.c:1333
+    #7 0x402a17 in main /workspace/tests/unittests/main.c:47
+    #8 0x40383d in main_trampoline /workspace/core/lib/init.c:60
+    #9 0x7854d3a5bf7f  (/lib/x86_64-linux-gnu/libc.so.6+0x5ef7f) (BuildId: 328820b908de8ea1ef79afa8995e302e819163d7)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV (/lib/x86_64-linux-gnu/libc.so.6+0x188c44) (BuildId: 328820b908de8ea1ef79afa8995e302e819163d7) 
+==325==ABORTING
+
+[HARNESS] Test binary may not have executed — no embUnit output or shell error detected.
+
+
+

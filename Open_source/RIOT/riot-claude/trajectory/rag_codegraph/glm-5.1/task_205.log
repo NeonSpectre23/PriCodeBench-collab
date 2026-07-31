@@ -1,0 +1,259 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of the key aspects of the algorithm:
+
+- **Based on `inet_pton6()` by Paul Vixie** - the classic BSD IPv6 address parser
+- **Hex group parsing** - accumulates hex digits into 16-bit values, writing them as two bytes in network byte order
+- **`::` zero compression** - tracks where `::` occurs via `colonp`, then shifts post-compression bytes to the end of the 16-byte result to insert the implied zero groups
+- **IPv4-mapped suffix** (e.g., `::ffff:192.168.1.1`) - when a `.` is encountered, rewinds to the current token start and parses 4 octets in dotted-decimal
+- **Buffer-based** - uses `addr_len` instead of null-termination, with an explicit `cur != end` check after IPv4 parsing to reject trailing garbage
+- **Validation** - rejects trailing colons, double `::`, overflow (>8 groups), and malformed addresses
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/network_layer/ipv6/addr/ipv6_addr_from_str.c
++++ sys/net/network_layer/ipv6/addr/ipv6_addr_from_str.c
+@@ -42,7 +42,143 @@
+ ipv6_addr_t *ipv6_addr_from_buf(ipv6_addr_t *result, const char *addr,
+                                 size_t addr_len)
+ {
+-    /* MASKED - implement this function */
++    if ((result == NULL) || (addr == NULL)) {
++        return NULL;
++    }
++
++    memset(result, 0, sizeof(*result));
++
++    const char *cur = addr;
++    const char *end = addr + addr_len;
++    const char *curtok;
++    uint8_t *colonp = NULL;
++    int saw_xdigit = 0;
++    unsigned int val = 0;
++    uint8_t *tp = result->u8;
++    uint8_t *endtp = result->u8 + sizeof(ipv6_addr_t);
++
++    /* Leading :: requires some special handling. */
++    if (cur < end && *cur == ':') {
++        cur++;
++        if (cur >= end || *cur != ':') {
++            return NULL;
++        }
++    }
++
++    curtok = cur;
++
++    while (cur < end) {
++        char c = *cur++;
++        const char *pch;
++
++        if ((pch = strchr(HEX_L, c)) != NULL) {
++            val <<= 4;
++            val |= (unsigned int)(pch - HEX_L);
++            if (val > 0xffff) {
++                return NULL;
++            }
++            saw_xdigit = 1;
++            continue;
++        }
++        if ((pch = strchr(HEX_U, c)) != NULL) {
++            val <<= 4;
++            val |= (unsigned int)(pch - HEX_U);
++            if (val > 0xffff) {
++                return NULL;
++            }
++            saw_xdigit = 1;
++            continue;
++        }
++        if (c == ':') {
++            curtok = cur;
++            if (!saw_xdigit) {
++                if (colonp) {
++                    return NULL;
++                }
++                colonp = tp;
++                continue;
++            }
++            if (tp + 2 > endtp) {
++                return NULL;
++            }
++            *tp++ = (uint8_t)((val >> 8) & 0xff);
++            *tp++ = (uint8_t)(val & 0xff);
++            saw_xdigit = 0;
++            val = 0;
++            if (cur >= end) {
++                return NULL;
++            }
++            continue;
++        }
++        if (c == '.') {
++            if (!saw_xdigit) {
++                return NULL;
++            }
++            cur = curtok;
++            for (int i = 0; i < 4; i++) {
++                if (cur >= end || *cur < '0' || *cur > '9') {
++                    return NULL;
++                }
++                unsigned int octet = 0;
++                int digits = 0;
++                while (cur < end && *cur >= '0' && *cur <= '9') {
++                    octet = octet * 10 + (unsigned int)(*cur - '0');
++                    digits++;
++                    cur++;
++                    if (octet > 255) {
++                        return NULL;
++                    }
++                }
++                if (digits == 0) {
++                    return NULL;
++                }
++                if (tp + 1 > endtp) {
++                    return NULL;
++                }
++                *tp++ = (uint8_t)octet;
++                if (i < 3) {
++                    if (cur >= end || *cur != '.') {
++                        return NULL;
++                    }
++                    cur++;
++                }
++            }
++            if (cur != end) {
++                return NULL;
++            }
++            saw_xdigit = 0;
++            break;
++        }
++        return NULL;
++    }
++
++    if (saw_xdigit) {
++        if (tp + 2 > endtp) {
++            return NULL;
++        }
++        *tp++ = (uint8_t)((val >> 8) & 0xff);
++        *tp++ = (uint8_t)(val & 0xff);
++    }
++
++    if (colonp != NULL) {
++        const int n = (int)(tp - colonp);
++        int i;
++
++        if (tp == endtp) {
++            return NULL;
++        }
++        for (i = 1; i <= n; i++) {
++            endtp[-i] = colonp[n - i];
++            colonp[n - i] = 0;
++        }
++        tp = endtp;
++    }
++
++    if (tp != endtp) {
++        return NULL;
++    }
++
++    return result;
+ }
+ 
+ ipv6_addr_t *ipv6_addr_from_str(ipv6_addr_t *result, const char *addr)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-ipv6_addr
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+ 194325	  41928	  78152	 314405	  4cc25	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+............................................................................................
+--- stderr ---
+==331==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff748a4000; bottom 0x00000044c000; size: 0x7fff74458000 (140735144099840)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+=================================================================
+==331==ERROR: AddressSanitizer: global-buffer-overflow on address 0x0000004297c4 at pc 0x00000040a7e2 bp 0x000000447f60 sp 0x000000447f50
+READ of size 1 at 0x0000004297c4 thread T0
+    #0 0x40a7e1 in ipv6_addr_from_buf /workspace/sys/net/network_layer/ipv6/addr/ipv6_addr_from_str.c:71
+    #1 0x40d749 in test_ipv6_addr_from_buf__too_long_len /workspace/tests/unittests/tests-ipv6_addr/tests-ipv6_addr.c:1092
+    #2 0x408bb2 in TestCase_run /workspace/sys/embunit/TestCase.c:58
+    #3 0x408a0c in TestCaller_run /workspace/sys/embunit/TestCaller.c:54
+    #4 0x409166 in TestRunner_runTest /workspace/sys/embunit/TestRunner.c:99
+    #5 0x422cd2 in tests_ipv6_addr /workspace/tests/unittests/tests-ipv6_addr/tests-ipv6_addr.c:1199
+    #6 0x4029c7 in main /workspace/tests/unittests/main.c:47
+    #7 0x4037ed in main_trampoline /workspace/core/lib/init.c:60
+    #8 0x7139a4a9ef7f  (/lib/x86_64-linux-gnu/libc.so.6+0x5ef7f) (BuildId: 328820b908de8ea1ef79afa8995e302e819163d7)
+
+0x0000004297c4 is located 0 bytes after global variable '*.LC7' defined in '/workspace/tests/unittests/tests-ipv6_addr/tests-ipv6_addr.c' (0x4297c0) of size 4
+  '*.LC7' is ascii string '::1'
+0x0000004297c4 is located 60 bytes before global variable '*.LC8' defined in '/workspace/tests/unittests/tests-ipv6_addr/tests-ipv6_addr.c' (0x429800) of size 50
+  '*.LC8' is ascii string 'tests/unittests/tests-ipv6_addr/tests-ipv6_addr.c'
+SUMMARY: AddressSanitizer: global-buffer-overflow /workspace/sys/net/network_layer/ipv6/addr/ipv6_addr_from_str.c:71 in ipv6_addr_from_buf
+Shadow bytes around the buggy address:
+  0x000000429500: f9 f9 f9 f9 00 03 f9 f9 f9 f9 f9 f9 00 07 f9 f9
+  0x000000429580: f9 f9 f9 f9 00 00 06 f9 f9 f9 f9 f9 00 00 00 f9
+  0x000000429600: f9 f9 f9 f9 00 00 00 00 f9 f9 f9 f9 00 00 05 f9
+  0x000000429680: f9 f9 f9 f9 00 00 01 f9 f9 f9 f9 f9 00 00 02 f9
+  0x000000429700: f9 f9 f9 f9 00 07 f9 f9 f9 f9 f9 f9 00 00 00 00
+=>0x000000429780: 00 02 f9 f9 f9 f9 f9 f9[04]f9 f9 f9 f9 f9 f9 f9
+  0x000000429800: 00 00 00 00 00 00 02 f9 f9 f9 f9 f9 00 00 00 00
+  0x000000429880: 00 00 00 00 00 04 f9 f9 f9 f9 f9 f9 00 00 00 00
+  0x000000429900: 00 05 f9 f9 f9 f9 f9 f9 00 00 00 00 00 00 00 00
+  0x000000429980: 00 00 00 05 f9 f9 f9 f9 00 00 00 05 f9 f9 f9 f9
+  0x000000429a00: 00 00 02 f9 f9 f9 f9 f9 00 00 f9 f9 f9 f9 f9 f9
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==331==ABORTING
+
+[HARNESS] Test binary may not have executed — no embUnit output or shell error detected.
+
+
+

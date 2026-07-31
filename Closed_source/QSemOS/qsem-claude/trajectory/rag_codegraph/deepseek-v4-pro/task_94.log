@@ -1,0 +1,119 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `PRT_RingbufInit` now does:
+
+- **Parameter validation**: returns `OS_ERROR` if `ringbuf` is NULL, `fifo` is NULL, `size` is 0, or the ringbuf is already initialized (`status == RBUF_INITED`)
+- **Zeroes the control block** via `memset_s`
+- **Initializes the spinlock** using `OsSpinLockInitInner` (the same pattern used across the kernel)
+- **Sets fields**: `size`, `remain = size` (all space free), `fifo` pointer, `status = RBUF_INITED`
+- **Returns `OS_OK`** on success
+
+This is consistent with the existing functions in the same file — `PRT_RingbufWrite`, `PRT_RingbufRead`, `PRT_RingbufUsedSize`, and `PRT_RingbufReset` all bail out when `status != RBUF_INITED`, and `PRT_RingbufReset` restores `remain = ringbuf->size`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/extended/perf/prt_perf_ringbuf.c
++++ src/extended/perf/prt_perf_ringbuf.c
+@@ -188,7 +188,18 @@
+ 
+ U32 PRT_RingbufInit(Ringbuf *ringbuf, char *fifo, U32 size)
+ {
+-    /* MASKED - implement this function */
++    if ((ringbuf == NULL) || (fifo == NULL) || (ringbuf->status == RBUF_INITED) || (size == 0)) {
++        return OS_ERROR;
++    }
++
++    (void)memset_s(ringbuf, sizeof(Ringbuf), 0, sizeof(Ringbuf));
++    OsSpinLockInitInner(&ringbuf->lock.rawLock);
++    ringbuf->size = size;
++    ringbuf->remain = size;
++    ringbuf->fifo = fifo;
++    ringbuf->status = RBUF_INITED;
++
++    return OS_OK;
+ }
+ 
+ void PRT_RingbufReset(Ringbuf *ringbuf)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    if ((ringbuf == NULL) || (fifo == NULL) || (ringbuf->status == RBUF_INITED) || (size == 0)) {
+        return OS_ERROR;
+    }
+
+    (void)memset_s(ringbuf, sizeof(Ringbuf), 0, sizeof(Ringbuf));
+    OsSpinLockInitInner(&ringbuf->lock.rawLock);
+    ringbuf->size = size;
+    ringbuf->remain = size;
+    ringbuf->fifo = fifo;
+    ringbuf->status = RBUF_INITED;
+
+    return OS_OK;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_PRT_RingbufInit.c notifier_test_stubs.c
+Case 1 (NULL rb) -> Expected: 4294967295, Actual: 4294967295
+Case 2 (NULL fifo) -> Expected: 4294967295, Actual: 4294967295
+Case 3 (size 0) -> Expected: 4294967295, Actual: 4294967295
+Case 4 (valid) -> Expected: 0, Actual: 0
+Case 5 (double init) -> Expected: 4294967295, Actual: 4294967295
+Pass-Rate: 100.00%
+
+--- stderr ---
+In file included from test_PRT_RingbufInit.c:4:
+auto_stub.h:595:13: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+  595 | static char g_osRtSingleSchedClass[64];  /* placeholder */
+      |             ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:594:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+  594 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:593:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+  593 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:592:14: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+  592 | static void *g_runningTask = NULL;
+      |              ^~~~~~~~~~~~~
+auto_stub.h:591:13: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+  591 | static char g_tskSortedDelay[128];  /* placeholder */
+      |             ^~~~~~~~~~~~~~~~
+auto_stub.h:590:13: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+  590 | static char g_runQueue[256];  /* placeholder */
+      |             ^~~~~~~~~~
+auto_stub.h:589:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+  589 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:588:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+  588 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:587:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+  587 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:586:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+  586 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:585:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+  585 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:584:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+  584 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:583:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+  583 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:582:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+  582 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

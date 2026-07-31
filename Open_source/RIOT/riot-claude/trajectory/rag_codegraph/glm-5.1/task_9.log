@@ -1,0 +1,106 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation:
+
+1. **Iterates right-to-left** through the string, matching the BCD format where least-significant digits come first in the buffer
+2. **Skips non-digit characters** (as documented: "Digits may be separated by any character")
+3. **Packs two digits per byte** — lower nibble gets the less significant digit, upper nibble gets the more significant digit (consistent with `bcd_buf_to_u32`'s `_BCD_CONVERT` macro)
+4. **Returns -ENOBUFS** if the number of digits exceeds `dst_len * 2`
+5. **Handles odd digit counts** by writing the final partial byte (just the lower nibble, upper nibble is 0)
+
+This produces the same BCD encoding as `bcd_buf_from_u32` — e.g., the string `"1234"` yields buffer `[0x34, 0x12]`, which round-trips correctly through `bcd_buf_to_u32`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/bcd/bcd.c
++++ sys/bcd/bcd.c
+@@ -93,5 +93,37 @@
+ 
+ int bcd_buf_from_str(const char *str, size_t len, void *dst, size_t dst_len)
+ {
+-    /* MASKED - implement this function */
++    uint8_t *tgt = dst;
++    uint8_t byte = 0;
++    size_t idx = 0;
++    size_t max_digits = dst_len * 2;
++
++    for (size_t n = len; n > 0; --n) {
++        char c = str[n - 1];
++        if (!_is_digit(c)) {
++            continue;
++        }
++
++        uint8_t digit = c - '0';
++
++        if (idx % 2 == 0) {
++            byte = digit;
++        }
++        else {
++            byte |= digit << 4;
++            *tgt++ = byte;
++            byte = 0;
++        }
++        idx++;
++
++        if (idx > max_digits) {
++            return -ENOBUFS;
++        }
++    }
++
++    if (idx % 2) {
++        *tgt++ = byte;
++    }
++
++    return (uintptr_t)tgt - (uintptr_t)dst;
+ }
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-bcd
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/bcd
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  78012	  31952	  78120	 188084	  2deb4	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.........
+OK (9 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc507ac000; bottom 0x00000042d000; size: 0x7ffc5037f000 (140721654329344)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

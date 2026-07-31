@@ -1,0 +1,150 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `bluetil_addr_ipv6_l2ll_sprint` does:
+
+**Input:** A BLE address (6 bytes, network byte order, `addr[0]` = MSB)
+
+**Process:**
+1. Builds an EUI-64 from the 48-bit BLE MAC by inserting `0xFF, 0xFE` between bytes 2 and 3 (per RFC 2464 for EUI-48-to-EUI-64 conversion)
+2. Does NOT flip the U/L bit — matching the RIOT convention for BLE in `l2util_ipv6_iid_from_addr` (`sys/net/link_layer/l2util/l2util.c:176`)
+3. Formats the output as `fe80::XXXX:XXXX:XXXX:XXXX`
+
+**Example:** BLE address `AA:BB:CC:DD:EE:FF` → `fe80::aabb:ccff:fedd:eeff`
+
+**Output fits** within `BLUETIL_IPV6_IID_STRLEN` (28 bytes): max output is 26 chars including the null terminator.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/ble/bluetil/bluetil_addr/bluetil_addr.c
++++ sys/net/ble/bluetil/bluetil_addr/bluetil_addr.c
+@@ -90,7 +90,24 @@
+ 
+ void bluetil_addr_ipv6_l2ll_sprint(char *out, const uint8_t *addr)
+ {
+-    /* MASKED - implement this function */
++    assert(out);
++    assert(addr);
++
++    /* Build EUI-64 from the 48-bit BLE address by inserting 0xFF, 0xFE in the
++     * middle. For BLE, the U/L bit is NOT flipped (per RFC 7668). */
++    uint8_t iid[8];
++    iid[0] = addr[0];
++    iid[1] = addr[1];
++    iid[2] = addr[2];
++    iid[3] = 0xff;
++    iid[4] = 0xfe;
++    iid[5] = addr[3];
++    iid[6] = addr[4];
++    iid[7] = addr[5];
++
++    sprintf(out, "fe80::%02x%02x:%02x%02x:%02x%02x:%02x%02x",
++            iid[0], iid[1], iid[2], iid[3],
++            iid[4], iid[5], iid[6], iid[7]);
+ }
+ 
+ void bluetil_addr_ipv6_l2ll_print(const uint8_t *addr)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-bluetil
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/ble/bluetil
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/net/ble/bluetil/bluetil_addr
+   text	   data	    bss	    dec	    hex	filename
+  77369	  31984	  78120	 187473	  2dc51	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.
+--- stderr ---
+==336==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff5cbb6000; bottom 0x00000042d000; size: 0x7fff5c789000 (140734744793088)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+=================================================================
+==336==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x7e06422001e0 at pc 0x00000040a10b bp 0x000000428d40 sp 0x000000428d30
+WRITE of size 1 at 0x7e06422001e0 thread T0
+    #0 0x40a10a in stdimpl_strncat /workspace/sys/embunit/stdImpl.c:85
+    #1 0x4080f0 in assertImplementationCStr /workspace/sys/embunit/AssertImpl.c:102
+    #2 0x40b374 in test_bluetil_addr /workspace/tests/unittests/tests-bluetil/tests-bluetil.c:29
+    #3 0x408c28 in TestCase_run /workspace/sys/embunit/TestCase.c:58
+    #4 0x408a82 in TestCaller_run /workspace/sys/embunit/TestCaller.c:54
+    #5 0x4091dc in TestRunner_runTest /workspace/sys/embunit/TestRunner.c:99
+    #6 0x40b46f in tests_bluetil /workspace/tests/unittests/tests-bluetil/tests-bluetil.c:60
+    #7 0x402977 in main /workspace/tests/unittests/main.c:47
+    #8 0x403a41 in main_trampoline /workspace/core/lib/init.c:60
+    #9 0x7e0644134f7f  (/lib/x86_64-linux-gnu/libc.so.6+0x5ef7f) (BuildId: 328820b908de8ea1ef79afa8995e302e819163d7)
+
+Address 0x7e06422001e0 is located in stack of thread T0 at offset 96 in frame
+    #0 0x407f74 in assertImplementationCStr /workspace/sys/embunit/AssertImpl.c:64
+
+  This frame has 1 object(s):
+    [32, 96) 'buffer' (line 65) <== Memory access at offset 96 overflows this variable
+HINT: this may be a false positive if your program uses some custom stack unwind mechanism, swapcontext or vfork
+      (longjmp and C++ exceptions *are* supported)
+SUMMARY: AddressSanitizer: stack-buffer-overflow /workspace/sys/embunit/stdImpl.c:85 in stdimpl_strncat
+Shadow bytes around the buggy address:
+  0x7e06421fff00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x7e06421fff80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x7e0642200000: f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5
+  0x7e0642200080: f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5 f5
+  0x7e0642200100: f1 f1 f1 f1 f1 f1 00 00 00 00 00 f3 f3 f3 f3 f3
+=>0x7e0642200180: f1 f1 f1 f1 00 00 00 00 00 00 00 00[f3]f3 f3 f3
+  0x7e0642200200: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x7e0642200280: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x7e0642200300: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x7e0642200380: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x7e0642200400: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==336==ABORTING
+
+[HARNESS] Test binary may not have executed — no embUnit output or shell error detected.
+
+
+

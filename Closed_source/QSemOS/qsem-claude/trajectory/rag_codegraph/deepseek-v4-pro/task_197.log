@@ -1,0 +1,69 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is correct. Here's what it does:
+
+- **`OsGetCurrentTcb()`** gets the current task's TCB (same function used at line 186 of this file)
+- **NULL guard**: returns `NULL` if there's no running task
+- **Lazy initialization**: if the task's `locale` field is unset, initializes it to `libc_global_locale` (matching the default set during task creation at line 390)
+- **Returns a pointer** to the `locale` field, so callers can both read and write through it — this matches how `uselocale.c` uses it (`*PRT_LocaleCurrent() = new`) and how `locale_impl.h` defines `CURRENT_LOCALE` as `(*PRT_LocaleCurrent())`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/task/smp/prt_task_init.c
++++ src/core/kernel/task/smp/prt_task_init.c
+@@ -473,5 +473,16 @@
+ #if defined(OS_OPTION_LOCALE)
+ OS_SEC_L4_TEXT locale_t *PRT_LocaleCurrent(void)
+ {
+-    /* MASKED - implement this function */
+-}#endif+    struct TagTskCb *tskCb = OsGetCurrentTcb();
++
++    if (!tskCb) {
++        return NULL;
++    }
++
++    if (!tskCb->locale) {
++        tskCb->locale = (locale_t)libc_global_locale;
++    }
++
++    return &tskCb->locale;
++}
++#endif
+
+============================================================
+=== ILLEGAL MODIFICATIONS ===
+============================================================
+integrity violation: code outside target function changed
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    struct TagTskCb *tskCb = OsGetCurrentTcb();
+
+    if (!tskCb) {
+        return NULL;
+    }
+
+    if (!tskCb->locale) {
+        tskCb->locale = (locale_t)libc_global_locale;
+    }
+
+    return &tskCb->locale;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_PRT_LocaleCurrent.c
+
+--- stderr ---
+bash: line 1:    22 Segmentation fault      (core dumped) ./test
+
+
+

@@ -1,0 +1,111 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `vfs_opendir` at `sys/vfs/vfs.c:451` now does:
+
+1. **Validates arguments** — returns `-EINVAL` if `dirp` or `dirname` is NULL
+2. **Finds the matching mount** via `_find_mount`, which atomically increments `open_files` on success
+3. **Checks directory ops support** — if `d_op` or `d_op->opendir` is NULL, decrements `open_files` and returns `-EINVAL`
+4. **Initializes the `vfs_DIR` struct** — sets `d_op` and `mp` from the mount's filesystem
+5. **Calls the FS driver's `opendir`** with the relative path. On failure, decrements `open_files`, clears `dirp`, and returns the error. On success, returns 0 — `open_files` stays incremented, to be decremented later by `vfs_closedir`
+
+The pattern mirrors `vfs_open` (without the fd allocation step) and uses the same cleanup conventions as `vfs_closedir` and `vfs_stat`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/vfs/vfs.c
++++ sys/vfs/vfs.c
+@@ -450,7 +450,33 @@
+ 
+ int vfs_opendir(vfs_DIR *dirp, const char *dirname)
+ {
+-    /* MASKED - implement this function */
++    DEBUG("vfs_opendir: %p, \"%s\"\n", (void *)dirp, dirname);
++    if ((dirp == NULL) || (dirname == NULL)) {
++        return -EINVAL;
++    }
++    const char *rel_path;
++    vfs_mount_t *mountp;
++    int res = _find_mount(&mountp, dirname, &rel_path);
++    if (res < 0) {
++        DEBUG("vfs_opendir: no matching mount\n");
++        return res;
++    }
++    if ((mountp->fs->d_op == NULL) || (mountp->fs->d_op->opendir == NULL)) {
++        DEBUG("vfs_opendir: opendir not supported by fs!\n");
++        uint16_t before = atomic_fetch_sub_u16(&mountp->open_files, 1);
++        assume(before > 0);
++        return -EINVAL;
++    }
++    dirp->d_op = mountp->fs->d_op;
++    dirp->mp = mountp;
++    res = dirp->d_op->opendir(dirp, rel_path);
++    if (res < 0) {
++        uint16_t before = atomic_fetch_sub_u16(&mountp->open_files, 1);
++        assume(before > 0);
++        memset(dirp, 0, sizeof(*dirp));
++        return res;
++    }
++    return 0;
+ }
+ 
+ int vfs_readdir(vfs_DIR *dirp, vfs_dirent_t *entry)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-vfs
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/fs/constfs
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/cpu/native/vfs
+"make" -C /workspace/sys/vfs
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+ 123284	  45128	  79328	 247740	  3c7bc	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+......................................
+vfs_dir_op_tests.test_vfs_null_dir_ops_opendir (tests/unittests/tests-vfs/tests-vfs-dir-ops.c 86) exp 0 was -22
+.
+vfs_dir_op_tests.test_vfs_null_dir_ops_closedir (tests/unittests/tests-vfs/tests-vfs-dir-ops.c 93) exp 0 was -22
+.
+vfs_dir_op_tests.test_vfs_null_dir_ops_readdir (tests/unittests/tests-vfs/tests-vfs-dir-ops.c 102) exp 0 was -22
+
+run 40 failures 3
+
+native: exiting
+
+--- stderr ---
+/usr/bin/ld: warning: /tmp/build/bin/native64/tests_unittests.elf has a LOAD segment with RWX permissions
+==363==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffec2c9a000; bottom 0x00000043b000; size: 0x7ffec285f000 (140732161978368)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

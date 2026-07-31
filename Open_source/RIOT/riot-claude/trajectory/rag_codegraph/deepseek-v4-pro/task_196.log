@@ -1,0 +1,121 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. The function mirrors the header structure that `ieee802154_set_frame_hdr` constructs and follows the same parsing pattern used by `ieee802154_get_src` and `ieee802154_get_dst`:
+
+- **Returns 3 + addressing fields** on success (FCF 2 bytes + sequence number 1 byte + variable addresses)
+- **Returns 0** on error (reserved addressing modes, or PAN compression with no destination address)
+
+A few validation points:
+- Data frame with both short addresses + PAN compression: 9 bytes
+- Data frame with both extended addresses, no PAN compression: 23 bytes (matches `IEEE802154_MAX_HDR_LEN`)
+- ACK/Beacon with no addresses: 3 bytes (FCF + seq only)
+- Reserved address mode bits: returns 0
+- PAN compression with void destination: returns 0 (illegal per the standard)
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/link_layer/ieee802154/ieee802154.c
++++ sys/net/link_layer/ieee802154/ieee802154.c
+@@ -114,7 +114,48 @@
+ 
+ size_t ieee802154_get_frame_hdr_len(const uint8_t *mhr)
+ {
+-    /* MASKED - implement this function */
++    size_t len = 3; /* FCF: 0-1, Seq: 2 */
++    uint8_t dst_mode = mhr[1] & IEEE802154_FCF_DST_ADDR_MASK;
++    uint8_t src_mode = mhr[1] & IEEE802154_FCF_SRC_ADDR_MASK;
++
++    /* Destination address */
++    switch (dst_mode) {
++    case IEEE802154_FCF_DST_ADDR_VOID:
++        if (mhr[0] & IEEE802154_FCF_PAN_COMP) {
++            return 0;
++        }
++        break;
++    case IEEE802154_FCF_DST_ADDR_SHORT:
++        len += 2 + 2;
++        break;
++    case IEEE802154_FCF_DST_ADDR_LONG:
++        len += 2 + 8;
++        break;
++    default:
++        return 0;
++    }
++
++    /* Source address */
++    switch (src_mode) {
++    case IEEE802154_FCF_SRC_ADDR_VOID:
++        break;
++    case IEEE802154_FCF_SRC_ADDR_SHORT:
++        if (!(mhr[0] & IEEE802154_FCF_PAN_COMP)) {
++            len += 2;
++        }
++        len += 2;
++        break;
++    case IEEE802154_FCF_SRC_ADDR_LONG:
++        if (!(mhr[0] & IEEE802154_FCF_PAN_COMP)) {
++            len += 2;
++        }
++        len += 8;
++        break;
++    default:
++        return 0;
++    }
++
++    return len;
+ }
+ 
+ int ieee802154_get_src(const uint8_t *mhr, uint8_t *src, le_uint16_t *src_pan)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-ieee802154
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/link_layer/ieee802154
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+ 154053	  36616	  78152	 268821	  41a15	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+................
+ieee802154_tests.test_ieee802154_get_frame_hdr_len_dst0_src0 (tests/unittests/tests-ieee802154/tests-ieee802154.c 410) exp 0 was 3
+.....................................................
+run 69 failures 1
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff08a19000; bottom 0x000000441000; size: 0x7fff085d8000 (140733333733376)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

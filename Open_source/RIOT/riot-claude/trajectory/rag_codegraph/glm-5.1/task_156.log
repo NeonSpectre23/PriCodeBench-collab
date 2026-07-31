@@ -1,0 +1,81 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation:
+
+- Returns `NULL` for a `NULL` input (matching `test_netreg_getnext__NULL`)
+- Asserts the shared lock is held (consistent with all other read operations)
+- Searches from `entry->next` for the next entry with matching `demux_ctx` using `LL_SEARCH_SCALAR`, the same macro used in `_netreg_lookup`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/gnrc/netreg/gnrc_netreg.c
++++ sys/net/gnrc/netreg/gnrc_netreg.c
+@@ -244,7 +244,15 @@
+ 
+ gnrc_netreg_entry_t *gnrc_netreg_getnext(gnrc_netreg_entry_t *entry)
+ {
+-    /* MASKED - implement this function */
++    if (entry == NULL) {
++        return NULL;
++    }
++
++    _gnrc_netreg_assert_shared();
++
++    gnrc_netreg_entry_t *res = NULL;
++    LL_SEARCH_SCALAR(entry->next, res, demux_ctx, entry->demux_ctx);
++    return res;
+ }
+ 
+ int gnrc_netreg_calc_csum(gnrc_pktsnip_t *hdr, gnrc_pktsnip_t *pseudo_hdr)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-netreg
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/net/gnrc/netreg
+   text	   data	    bss	    dec	    hex	filename
+  81363	  33016	  78376	 192755	  2f0f3	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.............
+OK (13 tests)
+
+native: exiting
+
+--- stderr ---
+==329==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc4082a000; bottom 0x00000042d000; size: 0x7ffc403fd000 (140721386409984)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

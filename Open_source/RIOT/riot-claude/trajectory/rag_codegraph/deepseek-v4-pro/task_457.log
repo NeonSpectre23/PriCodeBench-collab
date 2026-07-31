@@ -1,0 +1,79 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what it does:
+
+1. **Empty list** — `list->next` is NULL, returns immediately.
+2. **Single element** — `list->next == head` (last == first), already sorted, returns immediately.
+3. **Two or more elements** — breaks the circular link by setting the last node's `next` to NULL, calls `_clist_sort(head, cmp)` which performs a stable O(N log N) merge sort and returns the new tail of the re-circularized list, then updates `list->next` to point to that new tail.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- core/lib/include/clist.h
++++ core/lib/include/clist.h
+@@ -438,7 +438,13 @@
+  */
+ static inline void clist_sort(clist_node_t *list, clist_cmp_func_t cmp)
+ {
+-    /* MASKED - implement this function */
++    if (list->next) {
++        clist_node_t *head = list->next->next;
++        if (list->next != head) {
++            list->next->next = NULL;
++            list->next = _clist_sort(head, cmp);
++        }
++    }
+ }
+ 
+ /**
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-core
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+ 134962	  51816	  96776	 283554	  453a2	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..............................................................................................................
+OK (110 tests)
+
+native: exiting
+
+--- stderr ---
+/usr/bin/ld: warning: /tmp/build/bin/native64/tests_unittests.elf has a LOAD segment with RWX permissions
+==360==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffcecbec000; bottom 0x000000440000; size: 0x7ffcec7ac000 (140724275953664)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+==360==WARNING: ASan doesn't fully support makecontext/swapcontext functions and may produce false positives in some cases!
+
+
+

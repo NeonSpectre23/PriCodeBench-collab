@@ -1,0 +1,229 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is in place. The function:
+
+- Computes the set of signals that are pending but not blocked (`sigPending & ~sigMask`)
+- Returns early if no such signals exist
+- Iterates the pending signal list, invoking handlers for each unblocked signal
+- Clears the pending bit, deletes the list node, and frees the associated memory for each processed signal
+- Uses safe iteration by saving the previous node before deletion (matching the pattern from the existing `OsHandleOneSignal` and `OsSigWaitProcPendingSignal` helpers in the same file)
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/ipc/signal/prt_signal.c
++++ src/core/ipc/signal/prt_signal.c
+@@ -186,7 +186,38 @@
+ 
+ OS_SEC_L4_TEXT void OsHandleUnBlockSignal(struct TagTskCb *runTsk)
+ {
+-    /* MASKED - implement this function */
++    signalSet unBlockSignal = runTsk->sigPending & ~(runTsk->sigMask);
++    if (unBlockSignal == 0) {
++        return;
++    }
++
++    sigInfoNode *infoNode = NULL;
++    sigInfoNode *tmpNode = NULL;
++    LIST_FOR_EACH(infoNode, &runTsk->sigInfoList, sigInfoNode, siglist) {
++        int signum = infoNode->siginfo.si_signo;
++        if ((unBlockSignal & sigMask(signum)) == 0) {
++            continue;
++        }
++
++        _sa_handler handler = runTsk->sigVectors[signum];
++        if (handler != NULL) {
++            handler(signum);
++        }
++
++        /* 清除pending标记 */
++        runTsk->sigPending &= ~sigMask(signum);
++        tmpNode = LIST_COMPONENT(infoNode->siglist.prev, sigInfoNode, siglist);
++        ListDelete(&(infoNode->siglist));
++        PRT_MemFree((U32)OS_MID_SIGNAL, infoNode);
++        infoNode = tmpNode;
++
++        unBlockSignal = runTsk->sigPending & ~(runTsk->sigMask);
++        if (unBlockSignal == 0) {
++            break;
++        }
++    }
++
++    return;
+ }
+ 
+ OS_SEC_L4_TEXT void OsSignalEntry(TskHandle taskId)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    signalSet unBlockSignal = runTsk->sigPending & ~(runTsk->sigMask);
+    if (unBlockSignal == 0) {
+        return;
+    }
+
+    sigInfoNode *infoNode = NULL;
+    sigInfoNode *tmpNode = NULL;
+    LIST_FOR_EACH(infoNode, &runTsk->sigInfoList, sigInfoNode, siglist) {
+        int signum = infoNode->siginfo.si_signo;
+        if ((unBlockSignal & sigMask(signum)) == 0) {
+            continue;
+        }
+
+        _sa_handler handler = runTsk->sigVectors[signum];
+        if (handler != NULL) {
+            handler(signum);
+        }
+
+        /* 清除pending标记 */
+        runTsk->sigPending &= ~sigMask(signum);
+        tmpNode = LIST_COMPONENT(infoNode->siglist.prev, sigInfoNode, siglist);
+        ListDelete(&(infoNode->siglist));
+        PRT_MemFree((U32)OS_MID_SIGNAL, infoNode);
+        infoNode = tmpNode;
+
+        unBlockSignal = runTsk->sigPending & ~(runTsk->sigMask);
+        if (unBlockSignal == 0) {
+            break;
+        }
+    }
+
+    return;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsHandleUnBlockSignal.c stub_prt_signal_env.c
+[CASE] handler executed once (2)
+  Expected: 1
+  Actual  : 1
+  Result  : PASS
+
+[CASE] 2 cleared
+  Expected: 0
+  Actual  : 0
+  Result  : PASS
+
+[CASE] 1 still pending
+  Expected: 1
+  Actual  : 1
+  Result  : PASS
+
+[CASE] two more executed
+  Expected: 3
+  Actual  : 3
+  Result  : PASS
+
+[CASE] 1 cleared
+  Expected: 0
+  Actual  : 0
+  Result  : PASS
+
+[CASE] 4 cleared
+  Expected: 0
+  Actual  : 0
+  Result  : PASS
+
+Pass-Rate: 100.00% (6/6)
+
+--- stderr ---
+In file included from test_OsHandleUnBlockSignal.c:1:
+test_common.h:71:12: warning: 'print_summary' defined but not used [-Wunused-function]
+   71 | static int print_summary()
+      |            ^~~~~~~~~~~~~
+test_common.h:54:13: warning: 'print_result_ptr' defined but not used [-Wunused-function]
+   54 | static void print_result_ptr(const char *case_name, void *expected, void *actual)
+      |             ^~~~~~~~~~~~~~~~
+test_common.h:32:13: warning: 'print_result' defined but not used [-Wunused-function]
+   32 | static void print_result(const char *case_name, U32 expected, U32 actual)
+      |             ^~~~~~~~~~~~
+In file included from test_common.h:7:
+auto_stub.h:1295:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1295 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1294:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1294 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1293:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1293 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1291:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1291 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1290:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1290 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1289:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1289 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:1288:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1288 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1287:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1287 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1286:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1286 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1285:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1285 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1284:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1284 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1283:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1283 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1282:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1282 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+In file included from stub_prt_signal_env.c:1:
+auto_stub.h:1295:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1295 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1294:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1294 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1293:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1293 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1291:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1291 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1290:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1290 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1289:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1289 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:1288:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1288 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1287:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1287 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1286:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1286 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1285:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1285 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1284:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1284 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1283:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1283 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1282:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1282 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

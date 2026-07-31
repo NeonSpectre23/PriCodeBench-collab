@@ -1,0 +1,70 @@
+============================================================
+=== Claude Session ===
+============================================================
+Implemented `unicoap_options_get_next_uri_path_component` following the same pattern as `unicoap_options_get_next_etag` — it delegates to `unicoap_options_get_next_by_number` with `UNICOAP_OPTION_URI_PATH` and casts the `const char**` parameter to `const uint8_t**`, consistent with how `unicoap_options_get_first_uri_path_component` casts when calling `unicoap_options_get`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/include/net/unicoap/options.h
++++ sys/include/net/unicoap/options.h
+@@ -1811,7 +1811,7 @@
+ unicoap_options_get_next_uri_path_component(unicoap_options_iterator_t* iterator,
+                                             const char** component)
+ {
+-    /* MASKED - implement this function */
++    return unicoap_options_get_next_by_number(iterator, UNICOAP_OPTION_URI_PATH, (const uint8_t**)component);
+ }
+ 
+ /**
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/tests/unittests/tests-unicoap
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/iolist
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/application_layer/unicoap
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/net/application_layer/unicoap/drivers/rfc7252/common/pdu
+   text	   data	    bss	    dec	    hex	filename
+ 125161	  43144	  82464	 250769	  3d391	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+................
+OK (16 tests)
+
+native: exiting
+
+--- stderr ---
+==351==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff13136000; bottom 0x00000043c000; size: 0x7fff12cfa000 (140733508984832)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

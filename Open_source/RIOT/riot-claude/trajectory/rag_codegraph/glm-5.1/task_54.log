@@ -1,0 +1,189 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is in place. Here's a summary of what `coap_parse_udp` does:
+
+1. **Validates minimum packet length** - rejects packets shorter than `sizeof(coap_udp_hdr_t)`
+2. **Initializes the packet struct** - zeroes it out and sets `pkt->buf`
+3. **Validates CoAP version** - must be `COAP_V1`
+4. **Calculates header length** - uses `coap_get_total_hdr_len()` which includes the 4-byte UDP header, extended TKL field, and token
+5. **Validates header fits in buffer** - rejects if header exceeds packet length
+6. **Parses options** - iterates through the options area, decoding each option's delta and length using `_decode_value()`, populating the `options[]` array with option numbers and offsets, and marking critical options (odd-numbered) in the `opt_crit` bitfield
+7. **Handles payload marker** - when `0xFF` is encountered, sets `pkt->payload` to the byte after the marker and `pkt->payload_len` to the remaining bytes
+8. **No-payload case** - if no marker is found, sets `pkt->payload` to the end of options with `payload_len = 0`
+9. **Returns** the total packet length on success, or a negative error code on failure
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/application_layer/nanocoap/nanocoap.c
++++ sys/net/application_layer/nanocoap/nanocoap.c
+@@ -79,7 +79,79 @@
+  */
+ ssize_t coap_parse_udp(coap_pkt_t *pkt, uint8_t *buf, size_t len)
+ {
+-    /* MASKED - implement this function */
++    if (len < sizeof(coap_udp_hdr_t)) {
++        DEBUG("nanocoap: packet too short\n");
++        return -EBADMSG;
++    }
++
++    memset(pkt, 0, sizeof(coap_pkt_t));
++    pkt->buf = buf;
++
++    if (coap_get_ver(pkt) != COAP_V1) {
++        DEBUG("nanocoap: invalid CoAP version\n");
++        return -EBADMSG;
++    }
++
++    unsigned header_len = coap_get_total_hdr_len(pkt);
++    if (header_len > len) {
++        DEBUG("nanocoap: header exceeds packet length\n");
++        return -EBADMSG;
++    }
++
++    uint8_t *pos = buf + header_len;
++    uint8_t *end = buf + len;
++    unsigned opt_num = 0;
++
++    while (pos < end) {
++        if (*pos == COAP_PAYLOAD_MARKER) {
++            pos++;
++            pkt->payload = pos;
++            pkt->payload_len = end - pos;
++            break;
++        }
++
++        if (pkt->options_len >= CONFIG_NANOCOAP_NOPTS_MAX) {
++            DEBUG("nanocoap: too many options\n");
++            return -ENOSPC;
++        }
++
++        uint8_t *opt_start = pos;
++        uint8_t option_byte = *pos++;
++
++        int delta = _decode_value(option_byte >> 4, &pos, end);
++        if (delta < 0) {
++            return -EBADMSG;
++        }
++
++        int opt_len = _decode_value(option_byte & 0xf, &pos, end);
++        if (opt_len < 0) {
++            return -EBADMSG;
++        }
++
++        if (pos + opt_len > end) {
++            DEBUG("nanocoap: option value exceeds packet\n");
++            return -EBADMSG;
++        }
++
++        pos += opt_len;
++        opt_num += delta;
++
++        pkt->options[pkt->options_len].opt_num = opt_num;
++        pkt->options[pkt->options_len].offset = opt_start - buf;
++
++        if (opt_num & 1) {
++            bf_set(pkt->opt_crit, pkt->options_len);
++        }
++
++        pkt->options_len++;
++    }
++
++    if (!pkt->payload) {
++        pkt->payload = pos;
++        pkt->payload_len = 0;
++    }
++
++    return len;
+ }
+ 
+ int coap_match_path(const coap_resource_t *resource, const uint8_t *uri)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-gcoap
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/event
+"make" -C /workspace/sys/evtimer
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/sys/frac
+"make" -C /workspace/sys/iolist
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/luid
+"make" -C /workspace/sys/net/application_layer/gcoap
+"make" -C /workspace/sys/net/application_layer/nanocoap
+"make" -C /workspace/sys/net/crosslayer/inet_csum
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/sys/net/link_layer/l2util
+"make" -C /workspace/sys/net/netif
+"make" -C /workspace/sys/net/network_layer/icmpv6
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/net/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/sock
+"make" -C /workspace/sys/net/sock/async/event
+"make" -C /workspace/sys/net/transport_layer/udp
+"make" -C /workspace/sys/net/gnrc/netapi
+"make" -C /workspace/sys/posix/inet
+"make" -C /workspace/sys/random
+"make" -C /workspace/sys/net/gnrc/netif
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/net/gnrc/netreg
+"make" -C /workspace/sys/net/gnrc/network_layer/icmpv6
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/nib
+"make" -C /workspace/sys/net/gnrc/netif/hdr
+"make" -C /workspace/sys/net/gnrc/network_layer/ndp
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+"make" -C /workspace/sys/net/gnrc/sock
+"make" -C /workspace/sys/net/gnrc/sock/udp
+"make" -C /workspace/sys/net/gnrc/transport_layer/udp
+   text	   data	    bss	    dec	    hex	filename
+ 167142	  44808	 129416	 341366	  53576	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+........
+gcoap_tests.test_gcoap__server_get_resp (tests/unittests/tests-gcoap/tests-gcoap.c 301) exp 9 was 11
+..
+gcoap_tests.test_gcoap__server_con_resp (tests/unittests/tests-gcoap/tests-gcoap.c 364) exp 9 was 11
+.
+run 11 failures 2
+
+native: exiting
+
+--- stderr ---
+==666==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd1f8f0000; bottom 0x000000447000; size: 0x7ffd1f4a9000 (140725128433664)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

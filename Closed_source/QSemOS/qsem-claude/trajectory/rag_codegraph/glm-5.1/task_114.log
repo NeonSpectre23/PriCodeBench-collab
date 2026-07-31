@@ -1,0 +1,80 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what the function does:
+
+1. **`!g_perfCb.taskFilterEnable`** — If task filtering is disabled, returns `TRUE` (instrument the whole system)
+2. **Linear scan** through `g_perfCb.taskIds[]` up to `g_perfCb.taskIdsNr` — returns `TRUE` if the task ID is found in the filter list
+3. **Returns `FALSE`** — the task is not in the filter list, so it should be excluded
+
+This matches the comment above the function and uses the same conventions (`TRUE`/`FALSE`, `U32` loop counter) as the surrounding code like `OsPerfParamValid`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/extended/perf/prt_perf.c
++++ src/extended/perf/prt_perf.c
+@@ -256,7 +256,19 @@
+  */
+ static int OsPerfTaskFilter(U32 taskId)
+ {
+-    /* MASKED - implement this function */
++    U32 i;
++
++    if (!g_perfCb.taskFilterEnable) {
++        return TRUE;
++    }
++
++    for (i = 0; i < g_perfCb.taskIdsNr; i++) {
++        if (g_perfCb.taskIds[i] == taskId) {
++            return TRUE;
++        }
++    }
++
++    return FALSE;
+ }
+ 
+ static inline bool OsPerfParamValid(void)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 i;
+
+    if (!g_perfCb.taskFilterEnable) {
+        return TRUE;
+    }
+
+    for (i = 0; i < g_perfCb.taskIdsNr; i++) {
+        if (g_perfCb.taskIds[i] == taskId) {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I. -Wl,--allow-multiple-definition -o test test_OsPerfTaskFilter.c test_stubs.c
+[No filter allows all] -> PASS
+[Single match] -> PASS
+[Single mismatch] -> FAIL
+[Multiple match] -> PASS
+[Multiple not contain] -> FAIL
+Pass-Rate: 60.00% (3/5)
+
+--- stderr ---
+In file included from test_OsPerfTaskFilter.c:2:
+test_util.h:27:13: warning: 'TU_EXPECT_EQ_U32' defined but not used [-Wunused-function]
+   27 | static void TU_EXPECT_EQ_U32(U32 expected, U32 actual, const char *name)
+      |             ^~~~~~~~~~~~~~~~
+
+
+

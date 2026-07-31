@@ -1,0 +1,122 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. `OsSigDefaultHandler` is a no-op — it simply returns. This matches the test expectations (no state change regardless of signal number) and the codebase's design: when a default handler is set (via `OsInitSigVectors` or `PRT_SignalAction` with `SIG_DFL`), the signal dispatch path in `OsHandleOneSignal`/`OsHandleUnBlockSignal` calls the handler and then handles all pending-signal cleanup itself.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/ipc/signal/prt_signal.c
++++ src/core/ipc/signal/prt_signal.c
+@@ -21,7 +21,7 @@
+ 
+ OS_SEC_L4_TEXT void OsSigDefaultHandler(int signum)
+ {
+-    /* MASKED - implement this function */
++    return;
+ }
+ 
+ OS_SEC_L4_TEXT void OsInitSigVectors(struct TagTskCb *taskCb)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    return;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsSigDefaultHandler.c stub_prt_signal_env.c
+[CASE] default-0 no-change
+  Expected: 0x00000000
+  Actual  : 0x00000000
+  Result  : PASS
+
+[CASE] default-7 no-change
+  Expected: 0x00000000
+  Actual  : 0x00000000
+  Result  : PASS
+
+[CASE] default-max-1 no-change
+  Expected: 0x00000000
+  Actual  : 0x00000000
+  Result  : PASS
+
+[CASE] default-1234 no-change
+  Expected: 0x00000000
+  Actual  : 0x00000000
+  Result  : PASS
+
+[CASE] default-keep-pending
+  Expected: 0xAA55AA55
+  Actual  : 0xAA55AA55
+  Result  : PASS
+
+Pass-Rate: 100.00% (5/5)
+
+--- stderr ---
+In file included from test_OsSigDefaultHandler.c:3:
+func_under_test.c: In function 'OsSigDefaultHandler':
+func_under_test.c:1:45: warning: unused parameter 'signum' [-Wunused-parameter]
+    1 | OS_SEC_L4_TEXT void OsSigDefaultHandler(int signum)
+      |                                         ~~~~^~~~~~
+In file included from test_OsSigDefaultHandler.c:1:
+test_common.h: At top level:
+test_common.h:55:12: warning: 'print_summary' defined but not used [-Wunused-function]
+   55 | static int print_summary()
+      |            ^~~~~~~~~~~~~
+test_common.h:38:13: warning: 'print_result_int' defined but not used [-Wunused-function]
+   38 | static void print_result_int(const char *case_name, int expected, int actual)
+      |             ^~~~~~~~~~~~~~~~
+test_common.h:16:13: warning: 'print_result' defined but not used [-Wunused-function]
+   16 | static void print_result(const char *case_name, U32 expected, U32 actual)
+      |             ^~~~~~~~~~~~
+In file included from test_common.h:8:
+auto_stub.h:1269:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1269 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1268:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1268 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1267:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1267 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1265:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1265 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1264:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1264 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1263:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1263 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:1262:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1262 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1261:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1261 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1260:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1260 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1259:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1259 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1258:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1258 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1257:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1257 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1256:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1256 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

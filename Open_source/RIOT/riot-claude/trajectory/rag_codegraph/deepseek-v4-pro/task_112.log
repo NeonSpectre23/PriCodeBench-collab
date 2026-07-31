@@ -1,0 +1,175 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what the function does:
+
+**`fib_sr_get_route`** (lines 1301-1403) — searches the source-route FIB table for a route whose path contains a hop matching the given destination address, then copies the partial path (from the first hop up to and including the match) into the caller's flat buffer.
+
+Key behaviors:
+1. **Parameter validation** — returns `-EFAULT` if any required pointer is NULL
+2. **Iteration support via `fib_sr`** — pass `NULL` for first match, or previous result to get the next matching source route (skips until `*fib_sr + 1`)
+3. **Lifetime checking** — skips expired routes using `fib_sr_check_lifetime`
+4. **Address matching** — uses `universal_address_compare` with `UNIVERSAL_ADDRESS_EQUAL`, same pattern as `_fib_create_sr_from_partial`
+5. **Buffer management** — returns `-ENOBUFS` if `addr_list` has too few elements or each element is too small, setting `*addr_list_elements` and `*element_size` to the required values
+6. **Reverse order** — when `reverse` is true, hops are stored destination-first
+7. **Flags comparison** — returns `0` if `*sr_flags` matches the route's flags, returns `1` after overwriting `*sr_flags` if they differ
+8. **No route found** — returns `-EHOSTUNREACH`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/network_layer/fib/fib.c
++++ sys/net/network_layer/fib/fib.c
+@@ -1303,7 +1303,104 @@
+                      uint8_t *addr_list, size_t *addr_list_elements, size_t *element_size,
+                      bool reverse, fib_sr_t **fib_sr)
+ {
+-    /* MASKED - implement this function */
++    if ((dst == NULL) || (sr_iface_id == NULL) || (sr_flags == NULL)
++        || (addr_list == NULL) || (addr_list_elements == NULL) || (element_size == NULL)) {
++        return -EFAULT;
++    }
++
++    mutex_lock(&(table->mtx_access));
++
++    size_t start_idx = 0;
++    if ((fib_sr != NULL) && (*fib_sr != NULL)) {
++        start_idx = (size_t)((*fib_sr) - table->data.source_routes->headers) + 1;
++    }
++
++    fib_sr_t *match_sr = NULL;
++    fib_sr_entry_t *match_entry = NULL;
++
++    for (size_t i = start_idx; i < table->size; ++i) {
++        fib_sr_t *sr = &table->data.source_routes->headers[i];
++
++        if (sr->sr_lifetime == 0) {
++            continue;
++        }
++
++        if (fib_sr_check_lifetime(sr) == -ENOENT) {
++            continue;
++        }
++
++        fib_sr_entry_t *elt = NULL;
++        LL_FOREACH(sr->sr_path, elt) {
++            size_t addr_size_bits = dst_size << 3;
++            if (UNIVERSAL_ADDRESS_EQUAL == universal_address_compare(elt->address, dst,
++                                                                     &addr_size_bits)) {
++                match_sr = sr;
++                match_entry = elt;
++                break;
++            }
++        }
++
++        if (match_sr != NULL) {
++            break;
++        }
++    }
++
++    if (match_sr == NULL) {
++        mutex_unlock(&(table->mtx_access));
++        return -EHOSTUNREACH;
++    }
++
++    size_t hop_count = 0;
++    fib_sr_entry_t *elt = NULL;
++    LL_FOREACH(match_sr->sr_path, elt) {
++        hop_count++;
++        if (elt == match_entry) {
++            break;
++        }
++    }
++
++    size_t actual_addr_size = match_sr->sr_path->address->address_size;
++
++    if ((*addr_list_elements < hop_count) || (*element_size < actual_addr_size)) {
++        *addr_list_elements = hop_count;
++        *element_size = actual_addr_size;
++        mutex_unlock(&(table->mtx_access));
++        return -ENOBUFS;
++    }
++
++    size_t idx = 0;
++    LL_FOREACH(match_sr->sr_path, elt) {
++        size_t copy_idx = reverse ? (hop_count - 1 - idx) : idx;
++        size_t elt_size = actual_addr_size;
++        universal_address_get_address(elt->address,
++                                      &addr_list[copy_idx * (*element_size)],
++                                      &elt_size);
++        idx++;
++        if (elt == match_entry) {
++            break;
++        }
++    }
++
++    *sr_iface_id = match_sr->sr_iface_id;
++
++    int ret;
++    if (match_sr->sr_flags == *sr_flags) {
++        ret = 0;
++    }
++    else {
++        *sr_flags = match_sr->sr_flags;
++        ret = 1;
++    }
++
++    *addr_list_elements = hop_count;
++    *element_size = actual_addr_size;
++
++    if (fib_sr != NULL) {
++        *fib_sr = match_sr;
++    }
++
++    mutex_unlock(&(table->mtx_access));
++    return ret;
+ }
+ 
+ /* print functions */
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/tests/unittests/tests-fib_sr
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/div
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/frac
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/network_layer/fib
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/universal_address
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/ztimer64
+
+--- stderr ---
+[01m[K/workspace/sys/net/network_layer/fib/fib.c:1200:18:[m[K [01;31m[Kerror: [m[K'[01m[K_fib_create_sr_from_partial[m[K' defined but not used [[01;31m[K-Werror=unused-function[m[K]
+ 1200 | static fib_sr_t* [01;31m[K_fib_create_sr_from_partial[m[K(fib_table_t *table, uint8_t *dst, size_t dst_size,
+      |                  [01;31m[K^~~~~~~~~~~~~~~~~~~~~~~~~~~[m[K
+cc1: all warnings being treated as errors
+make[3]: *** [/workspace/Makefile.base:157: /tmp/build/bin/native64/fib/fib.o] Error 1
+make[2]: *** [/workspace/Makefile.base:31: ALL--/workspace/sys/net/network_layer/fib] Error 2
+make[1]: *** [/workspace/Makefile.base:31: ALL--/workspace/sys] Error 2
+make: *** [/workspace/tests/unittests/../../Makefile.include:743: application_tests_unittests.module] Error 2
+
+
+

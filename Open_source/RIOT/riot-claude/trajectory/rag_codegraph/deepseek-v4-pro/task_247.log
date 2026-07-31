@@ -1,0 +1,109 @@
+============================================================
+=== Claude Session ===
+============================================================
+The function is implemented. Here's the logic:
+
+1. **Extract time-of-day**: Successive division by 60, 60, 24 yields `tm_sec`, `tm_min`, `tm_hour`, leaving days since epoch.
+2. **Find the year**: Starting from `RIOT_EPOCH`, subtract 365 or 366 days per year (using `_is_leap_year`) until the remaining days fit within one year.
+3. **Find month and day**: Starting from January (month 0), subtract each month's length (via `_month_length`) until the remaining days fit within one month. `tm_mday` is the remaining days + 1 (1-indexed).
+4. **Compat fields**: When `RTC_NORMALIZE_COMPAT` is enabled, `tm_yday` and `tm_wday` are populated using the existing `_yday` and `_wday` helpers — matching what `rtc_tm_normalize` does.
+
+The implementation is the exact inverse of `rtc_mktime` (line 180) and symmetrical by construction.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/rtc_utils/rtc_utils.c
++++ sys/rtc_utils/rtc_utils.c
+@@ -195,7 +195,41 @@
+ 
+ void rtc_localtime(uint32_t time, struct tm *t)
+ {
+-    /* MASKED - implement this function */
++    t->tm_sec = time % 60;
++    time /= 60;
++    t->tm_min = time % 60;
++    time /= 60;
++    t->tm_hour = time % 24;
++    time /= 24;
++
++    unsigned year = RIOT_EPOCH;
++    while (1) {
++        unsigned days_in_year = 365 + _is_leap_year(year);
++        if (time < days_in_year) {
++            break;
++        }
++        time -= days_in_year;
++        year++;
++    }
++
++    t->tm_year = year - 1900;
++
++    t->tm_mon = 0;
++    while (1) {
++        int month_days = _month_length(t->tm_mon, year);
++        if (time < (unsigned)month_days) {
++            break;
++        }
++        time -= month_days;
++        t->tm_mon++;
++    }
++
++    t->tm_mday = time + 1;
++
++#if RTC_NORMALIZE_COMPAT
++    t->tm_yday = _yday(t->tm_mday, t->tm_mon, year);
++    t->tm_wday = _wday(t->tm_mday, t->tm_mon, year);
++#endif
+ }
+ 
+ #define RETURN_IF_DIFFERENT(a, b, member)   \
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-rtc
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/rtc_utils
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  91623	  32088	  78120	 201831	  31467	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..........
+OK (10 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc456df000; bottom 0x000000430000; size: 0x7ffc452af000 (140721468928000)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

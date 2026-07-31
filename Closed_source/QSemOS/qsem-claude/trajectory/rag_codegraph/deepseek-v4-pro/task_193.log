@@ -1,0 +1,168 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `OsTskInit` now does:
+
+1. **Calls `OsTskSMPInit()`** — initializes SMP-specific task infrastructure, returns error if it fails
+2. **Sets `g_taskScanHook = OsTaskScan`** — registers the task scanning hook
+3. **Under `OS_OPTION_TASK_INFO`** — registers `g_excTaskInfoGet`, `g_taskNameAdd`, and `g_taskNameGet` hooks (all defined in the same file)
+4. **Under `OS_OPTION_POWEROFF`** — registers `g_sysPowerOffHook = OsCpuPowerOff`
+5. **Sets `UNI_FLAG |= OS_FLG_TSK_SWHK`** — enables the task switch hook flag
+6. **Returns `OS_OK`**
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/task/smp/prt_task_init.c
++++ src/core/kernel/task/smp/prt_task_init.c
+@@ -106,7 +106,27 @@
+  */
+ OS_SEC_L4_TEXT U32 OsTskInit(void)
+ {
+-    /* MASKED - implement this function */
++    U32 ret;
++    ret = OsTskSMPInit();
++    if (ret != OS_OK) {
++        return ret;
++    }
++
++    g_taskScanHook = OsTaskScan;
++
++#if defined(OS_OPTION_TASK_INFO)
++    g_excTaskInfoGet = (ExcTaskInfoFunc)OsTskInfoGet;
++    g_taskNameAdd = OsTaskNameAdd;
++    g_taskNameGet = OsTaskNameGet;
++#endif
++
++#if defined(OS_OPTION_POWEROFF)
++    g_sysPowerOffHook = OsCpuPowerOff;
++#endif
++
++    /* 设置任务切换钩子标志位 */
++    UNI_FLAG |= OS_FLG_TSK_SWHK;
++    return OS_OK;
+ }
+ 
+ /*
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 ret;
+    ret = OsTskSMPInit();
+    if (ret != OS_OK) {
+        return ret;
+    }
+
+    g_taskScanHook = OsTaskScan;
+
+#if defined(OS_OPTION_TASK_INFO)
+    g_excTaskInfoGet = (ExcTaskInfoFunc)OsTskInfoGet;
+    g_taskNameAdd = OsTaskNameAdd;
+    g_taskNameGet = OsTaskNameGet;
+#endif
+
+#if defined(OS_OPTION_POWEROFF)
+    g_sysPowerOffHook = OsCpuPowerOff;
+#endif
+
+    /* 设置任务切换钩子标志位 */
+    UNI_FLAG |= OS_FLG_TSK_SWHK;
+    return OS_OK;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsTskInit.c
+[CASE] return OS_OK
+  Expected: 0
+  Actual  : 0
+  Result  : PASS
+
+[CASE] flag OS_FLG_TSK_SWHK set
+  Expected: 1
+  Actual  : 1
+  Result  : PASS
+
+[CASE] taskScanHook set
+  Expected: 1
+  Actual  : 1
+  Result  : PASS
+
+[CASE] return fail code
+  Expected: 85
+  Actual  : 85
+  Result  : PASS
+
+[CASE] no flag set on fail
+  Expected: 0
+  Actual  : 0
+  Result  : PASS
+
+[CASE] flag unchanged after second call
+  Expected: 1
+  Actual  : 1
+  Result  : PASS
+
+[CASE] hook non-null
+  Expected: 1
+  Actual  : 1
+  Result  : PASS
+
+[CASE] hook callable
+  Expected: 1
+  Actual  : 1
+  Result  : PASS
+
+Pass-Rate: 100.00%
+
+--- stderr ---
+In file included from test_OsTskInit.c:4:
+auto_stub.h:1281:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1281 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1280:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1280 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1279:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1279 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1278:14: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+ 1278 | static void *g_runningTask = NULL;
+      |              ^~~~~~~~~~~~~
+auto_stub.h:1277:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1277 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1276:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1276 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1275:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1275 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:1274:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1274 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1273:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1273 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1272:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1272 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1271:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1271 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1270:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1270 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1269:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1269 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

@@ -1,0 +1,83 @@
+============================================================
+=== Claude Session ===
+============================================================
+Done. The implementation follows the generate/recover symmetry:
+
+1. **`_mix(data, len)`** — transposes the data so that adjacent bytes in the original data are spread across different parity groups, providing erasure protection against losing contiguous blocks.
+2. **`_gen_parity(data, len, parity)`** — XORs every group of `CONFIG_CODING_XOR_CHECK_BYTES` bytes together to produce the parity.
+
+This is the inverse of `coding_xor_recover`, which first recovers missing blocks using parity (on mixed data), then calls `_unmix` to restore the original byte order.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/coding/xor.c
++++ sys/coding/xor.c
+@@ -166,7 +166,8 @@
+ 
+ void coding_xor_generate(void *data, size_t len, uint8_t *parity)
+ {
+-    /* MASKED - implement this function */
++    _mix(data, len);
++    _gen_parity(data, len, parity);
+ }
+ 
+ bool coding_xor_recover(void *data, size_t len, uint8_t *parity,
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-coding
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/bitfield
+"make" -C /workspace/sys/coding
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  83301	  31696	  78120	 193117	  2f25d	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.
+coding_xor_tests.test_coding_xor_building_blocks (tests/unittests/tests-coding/tests-coding-xor.c 22) exp 51 was 53
+.
+coding_xor_tests.test_coding_xor_recovery (tests/unittests/tests-coding/tests-coding-xor.c 69) exp "0123456789AB" was "0723:56J894B"
+..
+coding_xor_tests.test_coding_xor_recovery_parity (tests/unittests/tests-coding/tests-coding-xor.c 131) memcmp(parity, parity_rx, sizeof(parity)) == 0
+.
+coding_xor_tests.test_coding_xor_recovery_large (tests/unittests/tests-coding/tests-coding-xor.c 170) exp 130 was 131
+
+run 5 failures 4
+
+native: exiting
+
+--- stderr ---
+==335==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffe13827000; bottom 0x00000042e000; size: 0x7ffe133f9000 (140729221353472)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

@@ -1,0 +1,75 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `bhp_msg_isr_cb` does:
+
+1. **Casts** the void pointer context back to `bhp_msg_t *`
+2. **Asserts** that the target PID has been set (not `KERNEL_PID_UNDEF`), as documented in the header — the user must call `bhp_msg_claim_thread()` before the ISR fires
+3. **Sends** the pre-built message (type `BHP_MSG_BH_REQUEST`, content pointing to the `bhp_t` descriptor) to the target thread via `msg_send()`, which automatically detects ISR context and dispatches to `msg_send_int()`
+
+The target thread then calls `bhp_msg_handler()` which invokes the actual IRQ handler (`bhp_irq_handler`) in thread context — completing the top-half/bottom-half offload pattern.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/bhp/msg.c
++++ sys/bhp/msg.c
+@@ -30,5 +30,7 @@
+ 
+ void bhp_msg_isr_cb(void *bhp_msg_ctx)
+ {
+-    /* MASKED - implement this function */
++    bhp_msg_t *bhp_msg = (bhp_msg_t *)bhp_msg_ctx;
++    assert(bhp_msg->pid != KERNEL_PID_UNDEF);
++    msg_send(&bhp_msg->msg, bhp_msg->pid);
+ }
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-bhp_msg
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/bhp
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  79058	  31808	  94720	 205586	  32312	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...
+OK (3 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff9cfae000; bottom 0x00000042d000; size: 0x7fff9cb81000 (140735822696448)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+==325==WARNING: ASan doesn't fully support makecontext/swapcontext functions and may produce false positives in some cases!
+
+
+

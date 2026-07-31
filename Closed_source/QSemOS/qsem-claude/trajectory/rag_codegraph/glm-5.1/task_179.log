@@ -1,0 +1,137 @@
+============================================================
+=== Claude Session ===
+============================================================
+The `OsQueueCreate` function has been implemented at `src/core/ipc/queue/prt_queue_init.c:65-111`. Here's what it does:
+
+1. **Finds a free queue slot** — iterates `g_allQueue` looking for a control block with `queueState == OS_QUEUE_UNUSED`, generating a queue ID via `OS_QUEUE_ID(index)`. Returns `OS_ERRNO_QUEUE_CB_UNAVAILABLE` if none found.
+
+2. **Allocates node memory** — computes the aligned node size via `OsQueueGetNodeSize`, then allocates `nodeNum * nodeSize` bytes via `OsMemAlloc`. Returns `OS_ERRNO_QUEUE_CREATE_NO_MEMORY` on failure.
+
+3. **Initializes each node** — sets each node's `srcPid` to `OS_QUEUE_PID_INVALID`.
+
+4. **Configures the control block** — sets `nodeNum`, `nodeSize`, `queueState = OS_QUEUE_USED`, initializes the read/write pend lists, and zeros out counters/pointers (`writableCnt = nodeNum`, `readableCnt = 0`, `queueHead = 0`, `queueTail = 0`, `nodePeak = 0`).
+
+5. **Returns the queue ID** via the `queueId` out-parameter and returns `OS_OK`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/ipc/queue/prt_queue_init.c
++++ src/core/ipc/queue/prt_queue_init.c
+@@ -64,7 +64,50 @@
+ 
+ OS_SEC_L4_TEXT U32 OsQueueCreate(U16 nodeNum, U16 maxNodeSize, U32 *queueId)
+ {
+-    /* MASKED - implement this function */
++    U32 index;
++    U32 qId = 0;
++    struct QueNode *queueNode = NULL;
++    U16 nodeSize = maxNodeSize;
++    struct TagQueCb *queueCb = NULL;
++
++    queueCb = g_allQueue;
++    for (index = 0; index < g_maxQueue; index++, queueCb++) {
++        if (queueCb->queueState == OS_QUEUE_UNUSED) {
++            qId = OS_QUEUE_ID(index);
++            break;
++        }
++    }
++
++    if (index == g_maxQueue) {
++        return OS_ERRNO_QUEUE_CB_UNAVAILABLE;
++    }
++
++    nodeSize = (U16)OsQueueGetNodeSize(nodeSize);
++    queueCb->queue = (U8 *)OsMemAlloc(OS_MID_QUEUE, OS_MEM_DEFAULT_FSC_PT,
++                                       (U32)nodeNum * (U32)nodeSize);
++    if (queueCb->queue == NULL) {
++        return OS_ERRNO_QUEUE_CREATE_NO_MEMORY;
++    }
++
++    for (index = 0; index < nodeNum; index++) {
++        queueNode = (struct QueNode *)(uintptr_t)&queueCb->queue[index * nodeSize];
++        queueNode->srcPid = OS_QUEUE_PID_INVALID;
++    }
++
++    queueCb->nodeNum = nodeNum;
++    queueCb->nodeSize = nodeSize;
++    queueCb->queueState = OS_QUEUE_USED;
++    INIT_LIST_OBJECT(&queueCb->writeList);
++    INIT_LIST_OBJECT(&queueCb->readList);
++    queueCb->writableCnt = nodeNum;
++    queueCb->queueHead = 0;
++    queueCb->queueTail = 0;
++    queueCb->nodePeak = 0;
++    queueCb->readableCnt = 0;
++
++    *queueId = qId;
++
++    return OS_OK;
+ }
+ 
+ OS_SEC_L4_TEXT U32 PRT_QueueCreate(U16 nodeNum, U16 maxNodeSize, U32 *queueId)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 index;
+    U32 qId = 0;
+    struct QueNode *queueNode = NULL;
+    U16 nodeSize = maxNodeSize;
+    struct TagQueCb *queueCb = NULL;
+
+    queueCb = g_allQueue;
+    for (index = 0; index < g_maxQueue; index++, queueCb++) {
+        if (queueCb->queueState == OS_QUEUE_UNUSED) {
+            qId = OS_QUEUE_ID(index);
+            break;
+        }
+    }
+
+    if (index == g_maxQueue) {
+        return OS_ERRNO_QUEUE_CB_UNAVAILABLE;
+    }
+
+    nodeSize = (U16)OsQueueGetNodeSize(nodeSize);
+    queueCb->queue = (U8 *)OsMemAlloc(OS_MID_QUEUE, OS_MEM_DEFAULT_FSC_PT,
+                                       (U32)nodeNum * (U32)nodeSize);
+    if (queueCb->queue == NULL) {
+        return OS_ERRNO_QUEUE_CREATE_NO_MEMORY;
+    }
+
+    for (index = 0; index < nodeNum; index++) {
+        queueNode = (struct QueNode *)(uintptr_t)&queueCb->queue[index * nodeSize];
+        queueNode->srcPid = OS_QUEUE_PID_INVALID;
+    }
+
+    queueCb->nodeNum = nodeNum;
+    queueCb->nodeSize = nodeSize;
+    queueCb->queueState = OS_QUEUE_USED;
+    INIT_LIST_OBJECT(&queueCb->writeList);
+    INIT_LIST_OBJECT(&queueCb->readList);
+    queueCb->writableCnt = nodeNum;
+    queueCb->queueHead = 0;
+    queueCb->queueTail = 0;
+    queueCb->nodePeak = 0;
+    queueCb->readableCnt = 0;
+
+    *queueId = qId;
+
+    return OS_OK;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsQueueCreate.c notifier_test_stubs.c
+Pass-Rate: 100.00% (passed 19 / total 19)
+
+--- stderr ---
+
+
+

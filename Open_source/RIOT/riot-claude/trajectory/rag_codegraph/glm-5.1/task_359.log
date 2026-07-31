@@ -1,0 +1,89 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation follows the same pattern as other VFS functions in this file (e.g., `vfs_fstat`, `vfs_fsync`):
+
+1. Debug log the arguments
+2. Validate the fd with `_fd_is_valid`
+3. Get the file pointer from `_vfs_open_files`
+4. Return `-EINVAL` if the driver doesn't implement `lseek`
+5. Delegate to the driver's `lseek` operation, which handles `SEEK_SET`/`SEEK_CUR`/`SEEK_END` and updates `filp->pos`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/vfs/vfs.c
++++ sys/vfs/vfs.c
+@@ -244,7 +244,17 @@
+ 
+ off_t vfs_lseek(int fd, off_t off, int whence)
+ {
+-    /* MASKED - implement this function */
++    DEBUG("vfs_lseek: %d, %ld, %d\n", fd, (long)off, whence);
++    int res = _fd_is_valid(fd);
++    if (res < 0) {
++        return res;
++    }
++    vfs_file_t *filp = &_vfs_open_files[fd];
++    if (filp->f_op->lseek == NULL) {
++        /* driver does not implement lseek() */
++        return -EINVAL;
++    }
++    return filp->f_op->lseek(filp, off, whence);
+ }
+ 
+ int vfs_open(const char *name, int flags, mode_t mode)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-mtd
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/mtd
+"make" -C /workspace/drivers/mtd_emulated
+"make" -C /workspace/cpu/native/mtd
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/cpu/native/vfs
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/vfs
+   text	   data	    bss	    dec	    hex	filename
+ 104003	  33560	  79168	 216731	  34e9b	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+......
+OK (6 tests)
+
+native: exiting
+
+--- stderr ---
+/usr/bin/ld: warning: /tmp/build/bin/native64/tests_unittests.elf has a LOAD segment with RWX permissions
+==359==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc7707d000; bottom 0x000000433000; size: 0x7ffc76c4a000 (140722301083648)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

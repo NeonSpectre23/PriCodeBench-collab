@@ -1,0 +1,117 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of the function's behavior:
+
+- **Returns 0** for NULL or empty query strings
+- **Returns -2** when there are more parameters than `params_len` (truncation case, per the header documentation)
+- **Splits by `&`** to separate parameters, then by `=` within each parameter to get name/value pairs
+- **Parameters without `=`** get `value = NULL` and `value_len = 0` (e.g., `?foo` yields a parameter named "foo" with no value)
+- Uses the existing `_strchrb` helper to stay consistent with the rest of the file's non-destructive, buffer-based approach
+- All pointers point directly into the original URI string — no copying or percent-decoding (matching the rest of the parser's non-destructive design)
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/uri_parser/uri_parser.c
++++ sys/uri_parser/uri_parser.c
+@@ -348,5 +348,45 @@
+                            uri_parser_query_param_t *params,
+                            size_t params_len)
+ {
+-    /* MASKED - implement this function */
+-}
++    if (uri->query == NULL || uri->query_len == 0) {
++        return 0;
++    }
++
++    const char *query = uri->query;
++    const char *query_end = query + uri->query_len;
++    size_t nparams = 0;
++
++    while (query < query_end) {
++        if (nparams >= params_len) {
++            return -2;
++        }
++
++        const char *param_end = _strchrb(query, query_end, '&');
++        if (!param_end) {
++            param_end = query_end;
++        }
++
++        const char *eq = _strchrb(query, param_end, '=');
++
++        if (eq) {
++            params[nparams].name = query;
++            params[nparams].name_len = eq - query;
++            params[nparams].value = eq + 1;
++            params[nparams].value_len = param_end - params[nparams].value;
++        }
++        else {
++            params[nparams].name = query;
++            params[nparams].name_len = param_end - query;
++            params[nparams].value = NULL;
++            params[nparams].value_len = 0;
++        }
++
++        nparams++;
++        query = param_end;
++        if (query < query_end) {
++            query++;
++        }
++    }
++
++    return nparams;
++}
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-uri_parser
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/uri_parser
+   text	   data	    bss	    dec	    hex	filename
+ 107692	  40848	  78400	 226940	  3767c	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+........
+query_split_tests.test_split_query__broken_input (tests/unittests/tests-uri_parser/tests-uri_parser.c 591) exp -1 was 1
+..
+run 10 failures 1
+
+native: exiting
+
+--- stderr ---
+==332==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffe0be24000; bottom 0x000000436000; size: 0x7ffe0b9ee000 (140729093382144)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

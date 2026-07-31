@@ -1,0 +1,75 @@
+============================================================
+=== Claude Session ===
+============================================================
+The DSCP field occupies the lower 6 bits of the 8-bit traffic class. In the `v_tc_fl` byte layout:
+- `u8[0]` bits [1:0] hold TC bits [5:4] (the top 2 bits of DSCP)
+- `u8[1]` bits [7:4] hold TC bits [3:0] (the bottom 4 bits of DSCP)
+
+The implementation extracts those bits the same way `ipv6_hdr_get_tc` does, but masks out the ECN portion (bits [3:2] of `u8[0]`) by using `& 0x03` instead of `& 0x0f`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/include/net/ipv6/hdr.h
++++ sys/include/net/ipv6/hdr.h
+@@ -233,7 +233,8 @@
+  */
+ static inline uint8_t ipv6_hdr_get_tc_dscp(const ipv6_hdr_t *hdr)
+ {
+-    /* MASKED - implement this function */
++    return ((((hdr->v_tc_fl.u8[0]) & 0x03) << 4) |
++            ((hdr->v_tc_fl.u8[1] & 0xf0) >> 4));
+ }
+ 
+ /**
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-ipv6_hdr
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/libc
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/net/crosslayer/inet_csum
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/net/network_layer/ipv6/hdr
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  85998	  34256	  78152	 198406	  30706	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+................
+OK (16 tests)
+
+native: exiting
+
+--- stderr ---
+==345==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffe64498000; bottom 0x000000430000; size: 0x7ffe64068000 (140730576568320)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

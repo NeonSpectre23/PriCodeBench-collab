@@ -1,0 +1,90 @@
+============================================================
+=== Claude Session ===
+============================================================
+Implemented `gnrc_sixlowpan_frag_vrb_rm` at line 149. The function removes a VRB entry by:
+
+1. Calling `gnrc_sixlowpan_frag_rb_base_rm(&vrb->super)` to clean up the base reassembly buffer entry (when the `MODULE_GNRC_SIXLOWPAN_FRAG_RB` module is in use)
+2. Setting `vrb->super.src_len = 0` to mark the entry as empty, which is consistent with `gnrc_sixlowpan_frag_vrb_entry_empty()` checking `src_len == 0`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/include/net/gnrc/sixlowpan/frag/vrb.h
++++ sys/include/net/gnrc/sixlowpan/frag/vrb.h
+@@ -148,7 +148,10 @@
+  */
+ static inline void gnrc_sixlowpan_frag_vrb_rm(gnrc_sixlowpan_frag_vrb_t *vrb)
+ {
+-    /* MASKED - implement this function */
++    if (IS_USED(MODULE_GNRC_SIXLOWPAN_FRAG_RB)) {
++        gnrc_sixlowpan_frag_rb_base_rm(&vrb->super);
++    }
++    vrb->super.src_len = 0;
+ }
+ 
+ /**
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-gnrc_sixlowpan_frag_vrb
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/div
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/event
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/sys/frac
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/sys/net/link_layer/l2util
+"make" -C /workspace/sys/net/netif
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/net/gnrc/netapi
+"make" -C /workspace/sys/net/gnrc/netif
+"make" -C /workspace/sys/net/gnrc/netreg
+"make" -C /workspace/sys/net/gnrc/network_layer/sixlowpan/frag/fb
+"make" -C /workspace/sys/net/gnrc/network_layer/sixlowpan/frag/vrb
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+"make" -C /workspace/sys/net/gnrc/netif/hdr
+   text	   data	    bss	    dec	    hex	filename
+ 111475	  37496	  86760	 235731	  398d3	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.......
+OK (7 tests)
+
+native: exiting
+
+--- stderr ---
+==476==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffca3546000; bottom 0x000000436000; size: 0x7ffca3110000 (140723044286464)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

@@ -1,0 +1,139 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation looks correct. Here's a summary of what `coap_reply_simple` does:
+
+1. **No-Response check** (lines 708-717): Checks the No-Response option from the request, returning `-ECANCELED` if the response should be suppressed — matching the behavior in `coap_build_reply`.
+
+2. **Type determination** (lines 719-729): Sets ACK for CON requests, RST for empty codes, NON otherwise. Saves token length before `coap_pkt_init` zeroes the struct.
+
+3. **Header build** (lines 731-737): Calls `coap_build_udp_hdr` which writes the header and handles the same-buffer token overlap case. Token/id are read from the request before the packet is reinitialized.
+
+4. **Packet init** (line 740): `coap_pkt_init` zeroes the packet and sets up the payload pointer for option building.
+
+5. **Content-Format option** (lines 742-748): Adds the option via `coap_opt_add_uint` only when `ct != COAP_FORMAT_NONE`.
+
+6. **Finish + payload** (lines 750-765): `coap_opt_finish` writes the payload marker (0xFF) when there's a payload, then the payload is copied into the buffer.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/application_layer/nanocoap/nanocoap.c
++++ sys/net/application_layer/nanocoap/nanocoap.c
+@@ -705,7 +705,66 @@
+                           uint16_t ct,
+                           const void *payload, size_t payload_len)
+ {
+-    /* MASKED - implement this function */
++    /* Check for No-Response option */
++    uint32_t no_response;
++    if (coap_opt_get_uint(pkt, COAP_OPT_NO_RESPONSE, &no_response) == 0) {
++        const uint8_t no_response_index = (code >> 5) - 1;
++        assert(no_response_index < 7);
++        const uint8_t mask = 1 << no_response_index;
++        if (no_response & mask) {
++            return -ECANCELED;
++        }
++    }
++
++    /* Determine response type */
++    unsigned type = COAP_TYPE_NON;
++    unsigned tkl = coap_get_token_len(pkt);
++
++    if (!code) {
++        type = COAP_TYPE_RST;
++        tkl = 0;
++    }
++    else if (coap_get_type(pkt) == COAP_TYPE_CON) {
++        type = COAP_TYPE_ACK;
++    }
++
++    /* Build header */
++    ssize_t hdr_len = coap_build_udp_hdr(buf, len, type,
++                                          coap_get_token(pkt), tkl,
++                                          code, coap_get_id(pkt));
++    if (hdr_len < 0) {
++        return hdr_len;
++    }
++
++    /* Initialize packet for building */
++    coap_pkt_init(pkt, buf, len, hdr_len);
++
++    /* Add Content-Format option if needed */
++    if (ct != COAP_FORMAT_NONE) {
++        ssize_t optlen = coap_opt_add_uint(pkt, COAP_OPT_CONTENT_FORMAT, ct);
++        if (optlen < 0) {
++            return optlen;
++        }
++    }
++
++    /* Finish options and copy payload */
++    ssize_t res;
++    if (payload_len) {
++        res = coap_opt_finish(pkt, COAP_OPT_FINISH_PAYLOAD);
++        if (res < 0) {
++            return res;
++        }
++        if (pkt->payload_len < payload_len) {
++            return -ENOSPC;
++        }
++        memcpy(pkt->payload, payload, payload_len);
++        res += payload_len;
++    }
++    else {
++        res = coap_opt_finish(pkt, COAP_OPT_FINISH_NONE);
++    }
++
++    return res;
+ }
+ 
+ ssize_t coap_build_empty_ack(const coap_pkt_t *pkt, coap_udp_hdr_t *ack)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/tests/unittests/tests-nanocoap
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/application_layer/nanocoap
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+ 148172	  36040	  78120	 262332	  400bc	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.....................................
+OK (37 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc4d975000; bottom 0x00000043f000; size: 0x7ffc4d536000 (140721605795840)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

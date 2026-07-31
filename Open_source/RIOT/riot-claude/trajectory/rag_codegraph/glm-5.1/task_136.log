@@ -1,0 +1,136 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `gnrc_ipv6_hdr_build` does:
+
+1. **Allocates a new pktsnip** via `gnrc_pktbuf_add` with space for `ipv6_hdr_t`, prepended to the given `payload`, using `HDR_NETTYPE` as the type
+2. **Sets source address** — copies from `src` if provided, otherwise sets it to the unspecified address; includes debug logging with the string representation when `MODULE_IPV6_ADDR` is available
+3. **Sets destination address** — same pattern as source
+4. **Initializes header fields** — version to 6 (via `byteorder_htonl(0x60000000)` which sets version=6, TC=0, FL=0), next header to `PROTNUM_RESERVED`, and hop limit to 64!
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/gnrc/network_layer/ipv6/hdr/gnrc_ipv6_hdr.c
++++ sys/net/gnrc/network_layer/ipv6/hdr/gnrc_ipv6_hdr.c
+@@ -35,7 +35,47 @@
+ gnrc_pktsnip_t *gnrc_ipv6_hdr_build(gnrc_pktsnip_t *payload, const ipv6_addr_t *src,
+                                     const ipv6_addr_t *dst)
+ {
+-    /* MASKED - implement this function */
++    gnrc_pktsnip_t *ipv6;
++    ipv6_hdr_t *hdr;
++
++    ipv6 = gnrc_pktbuf_add(payload, NULL, sizeof(ipv6_hdr_t), HDR_NETTYPE);
++
++    if (ipv6 == NULL) {
++        DEBUG("ipv6_hdr_build: no space left in packet buffer\n");
++        return NULL;
++    }
++
++    hdr = (ipv6_hdr_t *)ipv6->data;
++
++    if (src != NULL) {
++#if defined(MODULE_IPV6_ADDR)
++        DEBUG("ipv6_hdr_build: set source address to %s\n",
++              ipv6_addr_to_str(addr_str, src, sizeof(addr_str)));
++#endif
++        memcpy(&hdr->src, src, sizeof(ipv6_addr_t));
++    }
++    else {
++        DEBUG("ipv6_hdr_build: set source address to unspecified\n");
++        ipv6_addr_set_unspecified(&hdr->src);
++    }
++
++    if (dst != NULL) {
++#if defined(MODULE_IPV6_ADDR)
++        DEBUG("ipv6_hdr_build: set destination address to %s\n",
++              ipv6_addr_to_str(addr_str, dst, sizeof(addr_str)));
++#endif
++        memcpy(&hdr->dst, dst, sizeof(ipv6_addr_t));
++    }
++    else {
++        DEBUG("ipv6_hdr_build: set destination address to unspecified\n");
++        ipv6_addr_set_unspecified(&hdr->dst);
++    }
++
++    hdr->v_tc_fl = byteorder_htonl(0x60000000);
++    hdr->nh = PROTNUM_RESERVED;
++    hdr->hl = 64;
++
++    return ipv6;
+ }
+ 
+ /** @} */
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-gnrc_ipv6_hdr
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/event
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/frac
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/crosslayer/inet_csum
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/sys/net/link_layer/l2util
+"make" -C /workspace/sys/net/netif
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/net/gnrc/netapi
+"make" -C /workspace/sys/net/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/gnrc/netif
+"make" -C /workspace/sys/net/gnrc/netreg
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/gnrc/netif/hdr
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+   text	   data	    bss	    dec	    hex	filename
+ 113035	  36984	  85320	 235339	  3974b	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.
+ipv6_hdr_tests.test_gnrc_ipv6_hdr_build__src_NULL (tests/unittests/tests-gnrc_ipv6_hdr/tests-gnrc_ipv6_hdr.c 49) exp 0 was 64
+.
+ipv6_hdr_tests.test_gnrc_ipv6_hdr_build__dst_NULL (tests/unittests/tests-gnrc_ipv6_hdr/tests-gnrc_ipv6_hdr.c 68) exp 0 was 64
+.
+ipv6_hdr_tests.test_gnrc_ipv6_hdr_build__complete (tests/unittests/tests-gnrc_ipv6_hdr/tests-gnrc_ipv6_hdr.c 88) exp 0 was 64
+
+run 3 failures 3
+
+native: exiting
+
+--- stderr ---
+==489==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffcfd864000; bottom 0x000000437000; size: 0x7ffcfd42d000 (140724557500416)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

@@ -1,0 +1,117 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is straightforward:
+
+1. **Flush** the output buffer (calls any registered flush hook)
+2. **Read** from the ring buffer via `PRT_RingbufRead`, which returns the number of bytes actually read
+
+This matches the stub in `auto_stub.h` and follows the same pattern as the rest of the file — using the global `g_perfOutputCb.ringbuf` and the standard ringbuf API.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/extended/perf/prt_perf_output.c
++++ src/extended/perf/prt_perf_output.c
+@@ -71,7 +71,8 @@
+ 
+ U32 OsPerfOutPutRead(char *dest, U32 size)
+ {
+-    /* MASKED - implement this function */
++    OsPerfOutPutFlush();
++    return PRT_RingbufRead(&g_perfOutputCb.ringbuf, dest, size);
+ }
+ 
+ static int OsPerfOutPutBegin(U32 size)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    OsPerfOutPutFlush();
+    return PRT_RingbufRead(&g_perfOutputCb.ringbuf, dest, size);
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_utils.c test_OsPerfOutPutRead.c
+[用例] Read empty
+  期望输出: ret=0 data=
+  实际输出: ret=0 data=
+  结果    : PASS
+
+[用例] Read 2 of 'abc'
+  期望输出: ret=2 data=ab
+  实际输出: ret=2 data=ab
+  结果    : PASS
+
+[用例] Read rest of 'abc'
+  期望输出: ret=1 data=c
+  实际输出: ret=1 data=c
+  结果    : PASS
+
+[用例] Read 8 of 10
+  期望输出: ret=8 data=01234567
+  实际输出: ret=8 data=01234567
+  结果    : PASS
+
+[用例] Read remaining 2
+  期望输出: ret=2 data=89
+  实际输出: ret=2 data=89
+  结果    : PASS
+
+Pass-Rate: 100.00% (5/5)
+
+--- stderr ---
+In file included from prt_perf_output.h:2,
+                 from test_OsPerfOutPutRead.c:2:
+auto_stub.h:1891:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1891 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1890:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1890 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1889:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1889 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1888:25: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+ 1888 | static struct TagTskCb *g_runningTask = NULL;
+      |                         ^~~~~~~~~~~~~
+auto_stub.h:1887:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1887 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1886:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1886 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1885:25: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1885 | static struct TagTskCb *g_tskCbArray = NULL;
+      |                         ^~~~~~~~~~~~
+auto_stub.h:1884:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1884 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1883:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1883 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1882:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1882 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1881:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1881 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1880:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1880 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1879:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1879 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1878:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1878 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

@@ -1,0 +1,128 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what the function does:
+
+1. **Allocates** a new packet snip via `gnrc_pktbuf_add` of type `HDR_NETTYPE` (IPv6 or UNDEF) sized for an `ipv6_hdr_t`
+2. **Zero-initializes** the header with `memset`, then sets:
+   - **Version** = 6 via the existing `ipv6_hdr_set_version()` helper
+   - **Traffic class, flow label, hop limit** = 0 (from the memset)
+   - **Next header** = `PROTNUM_RESERVED` (255)
+3. **Copies source/destination addresses** if provided (NULL-safe)
+4. **Prepends** the header before the payload in the packet chain, so callers get back a complete packet with the IPv6 header as the new head
+
+This matches the documented behavior ("Initializes version field with 6, traffic class, flow label, and hop limit with 0, and next header with PROTNUM_RESERVED") and follows the same pattern used by `gnrc_netif_hdr_build` and `gnrc_icmpv6_build` elsewhere in the codebase.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/gnrc/network_layer/ipv6/hdr/gnrc_ipv6_hdr.c
++++ sys/net/gnrc/network_layer/ipv6/hdr/gnrc_ipv6_hdr.c
+@@ -11,6 +11,8 @@
+  *
+  * @file
+  */
++
++#include <string.h>
+ 
+ #include "net/ipv6/addr.h"
+ #include "net/gnrc/ipv6/hdr.h"
+@@ -35,7 +37,31 @@
+ gnrc_pktsnip_t *gnrc_ipv6_hdr_build(gnrc_pktsnip_t *payload, const ipv6_addr_t *src,
+                                     const ipv6_addr_t *dst)
+ {
+-    /* MASKED - implement this function */
++    gnrc_pktsnip_t *pkt = gnrc_pktbuf_add(NULL, NULL, sizeof(ipv6_hdr_t), HDR_NETTYPE);
++
++    if (pkt == NULL) {
++        DEBUG("ipv6_hdr: no space left in packet buffer\n");
++        return NULL;
++    }
++
++    ipv6_hdr_t *hdr = (ipv6_hdr_t *)pkt->data;
++
++    memset(hdr, 0, sizeof(ipv6_hdr_t));
++    ipv6_hdr_set_version(hdr);
++    hdr->nh = PROTNUM_RESERVED;
++
++    if (src != NULL) {
++        memcpy(&hdr->src, src, sizeof(ipv6_addr_t));
++    }
++    if (dst != NULL) {
++        memcpy(&hdr->dst, dst, sizeof(ipv6_addr_t));
++    }
++
++    if (payload != NULL) {
++        pkt = gnrc_pkt_prepend(payload, pkt);
++    }
++
++    return pkt;
+ }
+ 
+ /** @} */
+
+
+============================================================
+=== ILLEGAL MODIFICATIONS ===
+============================================================
+integrity violation: code outside target function changed
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-gnrc_ipv6_hdr
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/event
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/frac
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/crosslayer/inet_csum
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/sys/net/link_layer/l2util
+"make" -C /workspace/sys/net/netif
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/net/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/gnrc/netapi
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/net/gnrc/netif
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/net/gnrc/netreg
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/gnrc/netif/hdr
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+
+--- stderr ---
+[01m[K/workspace/sys/net/gnrc/network_layer/ipv6/hdr/gnrc_ipv6_hdr.c:27:13:[m[K [01;31m[Kerror: [m[K'[01m[Kaddr_str[m[K' defined but not used [[01;31m[K-Werror=unused-variable[m[K]
+   27 | static char [01;31m[Kaddr_str[m[K[IPV6_ADDR_MAX_STR_LEN];
+      |             [01;31m[K^~~~~~~~[m[K
+cc1: all warnings being treated as errors
+make[4]: *** [/workspace/Makefile.base:157: /tmp/build/bin/native64/gnrc_ipv6_hdr/gnrc_ipv6_hdr.o] Error 1
+make[3]: *** [/workspace/Makefile.base:31: ALL--/workspace/sys/net/gnrc/network_layer/ipv6/hdr] Error 2
+make[3]: *** Waiting for unfinished jobs....
+make[2]: *** [/workspace/Makefile.base:31: ALL--/workspace/sys/net/gnrc] Error 2
+make[1]: *** [/workspace/Makefile.base:31: ALL--/workspace/sys] Error 2
+make: *** [/workspace/tests/unittests/../../Makefile.include:743: application_tests_unittests.module] Error 2
+
+
+

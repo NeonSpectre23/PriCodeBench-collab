@@ -1,0 +1,76 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is done. Here's what it does:
+
+**Formula:** `output = ((range * sample) >> bits) + min`
+
+- `(max - min)` computes the range, cast to `int64_t` to prevent signed overflow when multiplied by `sample` (which can be up to 65535 for 16-bit ADCs)
+- `>> _adc_res_bits(res)` divides by `2^bits`, matching the semantics of `/ (1L << bits)` in the float version but using an efficient single-cycle shift instead of a runtime software division
+- `+ min` shifts the result into the target interval
+
+The implementation mirrors the `adc_util_mapf` function at line 65-68 but uses integer arithmetic with overflow protection.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/analog_util/adc_util.c
++++ sys/analog_util/adc_util.c
+@@ -59,7 +59,7 @@
+ 
+ int32_t adc_util_map(int sample, adc_res_t res, int32_t min, int32_t max)
+ {
+-    /* MASKED - implement this function */
++    return (int32_t)((((int64_t)(max - min) * sample) >> _adc_res_bits(res)) + min);
+ }
+ 
+ float adc_util_mapf(int sample, adc_res_t res, float min, float max)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/tests/unittests/tests-analog_util
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/analog_util
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  74769	  31096	  78120	 183985	  2ceb1	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.
+OK (1 tests)
+
+native: exiting
+
+--- stderr ---
+==328==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffde375e000; bottom 0x00000042c000; size: 0x7ffde3332000 (140728415232000)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

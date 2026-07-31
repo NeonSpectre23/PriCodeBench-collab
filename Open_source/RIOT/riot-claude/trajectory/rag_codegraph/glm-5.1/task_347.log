@@ -1,0 +1,115 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation splits the query string on `&` to get individual parameters, then splits each parameter on `=` to extract name/value pairs. It uses `_strchrb` (consistent with the rest of the file) to search within the non-null-terminated buffer. Key behaviors:
+
+- Returns 0 if `uri->query` is NULL
+- Returns the count of filled entries on success
+- Returns -2 if the number of query parameters exceeds `params_len` (the first `params_len` entries are still filled)
+- Parameters without `=` get a name but no value (value/value_len remain 0 per the precondition)
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/uri_parser/uri_parser.c
++++ sys/uri_parser/uri_parser.c
+@@ -348,5 +348,45 @@
+                            uri_parser_query_param_t *params,
+                            size_t params_len)
+ {
+-    /* MASKED - implement this function */
+-}
++    assert(uri);
++    assert(params);
++
++    if (uri->query == NULL) {
++        return 0;
++    }
++
++    const char *query = uri->query;
++    const char *query_end = query + uri->query_len;
++    size_t idx = 0;
++
++    while (query < query_end) {
++        const char *param_end = _strchrb(query, query_end, '&');
++        if (!param_end) {
++            param_end = query_end;
++        }
++
++        if (idx < params_len) {
++            const char *eq = _strchrb(query, param_end, '=');
++
++            if (eq) {
++                params[idx].name = query;
++                params[idx].name_len = eq - query;
++                params[idx].value = eq + 1;
++                params[idx].value_len = param_end - (eq + 1);
++            }
++            else {
++                params[idx].name = query;
++                params[idx].name_len = param_end - query;
++            }
++        }
++
++        idx++;
++        query = param_end + 1;
++    }
++
++    if (idx > params_len) {
++        return -2;
++    }
++
++    return (int)idx;
++}
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-uri_parser
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/uri_parser
+   text	   data	    bss	    dec	    hex	filename
+ 107575	  40848	  78400	 226823	  37607	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+........
+query_split_tests.test_split_query__broken_input (tests/unittests/tests-uri_parser/tests-uri_parser.c 591) exp -1 was 1
+..
+run 10 failures 1
+
+native: exiting
+
+--- stderr ---
+==332==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fff20034000; bottom 0x000000436000; size: 0x7fff1fbfe000 (140733726056448)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

@@ -1,0 +1,119 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is in place. Here's what `PRT_PerfInit` now does:
+
+1. **SMP spinlock init** (guarded by `OS_OPTION_SMP`): Initializes `g_perfSpin` via `PRT_SplLockInit`, returning `OS_ERROR` on failure.
+2. **Status check**: Acquires the perf lock and verifies `g_perfCb.status == PERF_UNINIT`. Returns `OS_ERRNO_PERF_STATUS_INVALID` if the module is already initialized.
+3. **PMU init**: Calls `OsPmuInit()` which initializes HW, timed, and SW PMUs based on config options. Propagates the specific error codes (`OS_ERRNO_PERF_HW_INIT_ERROR`, `OS_ERRNO_PERF_TIMED_INIT_ERROR`, `OS_ERRNO_PERF_SW_INIT_ERROR`) on failure.
+4. **Output buffer init**: Calls `OsPerfOutPutInit(buf, size)` to set up the sample data ring buffer. Returns `OS_ERRNO_PERF_BUF_ERROR` on failure.
+5. **State transition**: Sets `g_perfCb.status = PERF_STOPED`, indicating the module is initialized and ready for configuration (matching the state machine: UNINIT → STOPED → STARTED → STOPED).
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/extended/perf/prt_perf.c
++++ src/extended/perf/prt_perf.c
+@@ -344,7 +344,38 @@
+ 
+ U32 PRT_PerfInit(void *buf, U32 size)
+ {
+-    /* MASKED - implement this function */
++    U32 ret;
++    U32 intSave;
++
++#if defined(OS_OPTION_SMP)
++    ret = PRT_SplLockInit(&g_perfSpin);
++    if (ret != OS_OK) {
++        PRT_Printf("perf spin lock init failed, ret = 0x%x\n", ret);
++        return OS_ERROR;
++    }
++#endif
++
++    PERF_LOCK(intSave);
++    if (g_perfCb.status != PERF_UNINIT) {
++        ret = OS_ERRNO_PERF_STATUS_INVALID;
++        goto PERF_INIT_ERROR;
++    }
++
++    ret = OsPmuInit();
++    if (ret != OS_OK) {
++        goto PERF_INIT_ERROR;
++    }
++
++    ret = OsPerfOutPutInit(buf, size);
++    if (ret != OS_OK) {
++        ret = OS_ERRNO_PERF_BUF_ERROR;
++        goto PERF_INIT_ERROR;
++    }
++    g_perfCb.status = PERF_STOPED;
++PERF_INIT_ERROR:
++    PERF_UNLOCK(intSave);
++
++    return ret;
+ }
+ 
+ U32 PRT_PerfConfig(PerfConfigAttr *attr)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 ret;
+    U32 intSave;
+
+#if defined(OS_OPTION_SMP)
+    ret = PRT_SplLockInit(&g_perfSpin);
+    if (ret != OS_OK) {
+        PRT_Printf("perf spin lock init failed, ret = 0x%x\n", ret);
+        return OS_ERROR;
+    }
+#endif
+
+    PERF_LOCK(intSave);
+    if (g_perfCb.status != PERF_UNINIT) {
+        ret = OS_ERRNO_PERF_STATUS_INVALID;
+        goto PERF_INIT_ERROR;
+    }
+
+    ret = OsPmuInit();
+    if (ret != OS_OK) {
+        goto PERF_INIT_ERROR;
+    }
+
+    ret = OsPerfOutPutInit(buf, size);
+    if (ret != OS_OK) {
+        ret = OS_ERRNO_PERF_BUF_ERROR;
+        goto PERF_INIT_ERROR;
+    }
+    g_perfCb.status = PERF_STOPED;
+PERF_INIT_ERROR:
+    PERF_UNLOCK(intSave);
+
+    return ret;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I. -Wl,--allow-multiple-definition -o test test_PRT_PerfInit.c test_stubs.c
+[Init OK] expect=0 actual=0 -> PASS
+[Init when already in STOPED] expect=4103 actual=4103 -> PASS
+[HW init fails] expect=4097 actual=4097 -> PASS
+[TIMED init fails] expect=4098 actual=4098 -> PASS
+[SW init fails] expect=4099 actual=4099 -> PASS
+[Buffer init fails] expect=4104 actual=4104 -> PASS
+Pass-Rate: 100.00% (6/6)
+
+--- stderr ---
+In file included from test_PRT_PerfInit.c:8:
+test_util.h:35:13: warning: 'TU_EXPECT_TRUE' defined but not used [-Wunused-function]
+   35 | static void TU_EXPECT_TRUE(int condition, const char *name)
+      |             ^~~~~~~~~~~~~~
+
+
+

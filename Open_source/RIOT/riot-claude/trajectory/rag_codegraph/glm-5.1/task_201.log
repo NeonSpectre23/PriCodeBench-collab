@@ -1,0 +1,120 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of the `ipv4_addr_from_buf` logic:
+
+- **Null checks**: Returns `NULL` if `result` or `addr` is `NULL`
+- **Parsing loop**: Iterates through the buffer up to `addr_len` characters, processing digits and dots
+  - **Digits**: Accumulates the octet value, rejecting values > 255. On the first digit of a new octet, increments `octets` (rejecting > 4)
+  - **Dots**: Commits the current octet value to `result->u8[]`, but only if a digit was seen (rejects leading/consecutive dots)
+  - **Other characters**: Returns `NULL`
+- **Final validation**: After the loop, ensures the last octet had digits (`saw_digit`) and exactly 4 octets were parsed
+- **Return**: Stores the last octet and returns `result` on success, `NULL` on any parse error!
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/network_layer/ipv4/addr/ipv4_addr_from_str.c
++++ sys/net/network_layer/ipv4/addr/ipv4_addr_from_str.c
+@@ -24,7 +24,51 @@
+ ipv4_addr_t *ipv4_addr_from_buf(ipv4_addr_t *result, const char *addr,
+                                 size_t addr_len)
+ {
+-    /* MASKED - implement this function */
++    if ((result == NULL) || (addr == NULL)) {
++        return NULL;
++    }
++
++    const char *ptr = addr;
++    const char *end = addr + addr_len;
++    int saw_digit = 0;
++    int octets = 0;
++    uint8_t val = 0;
++
++    while (ptr < end) {
++        char ch = *ptr++;
++
++        if (strchr(DEC, ch) != NULL) {
++            unsigned int new_val = val * 10 + (unsigned int)(ch - '0');
++            if (new_val > 255) {
++                return NULL;
++            }
++            val = (uint8_t)new_val;
++            if (!saw_digit) {
++                if (++octets > 4) {
++                    return NULL;
++                }
++                saw_digit = 1;
++            }
++        }
++        else if (ch == '.') {
++            if (!saw_digit) {
++                return NULL;
++            }
++            result->u8[octets - 1] = val;
++            saw_digit = 0;
++            val = 0;
++        }
++        else {
++            return NULL;
++        }
++    }
++
++    if (!saw_digit || octets != 4) {
++        return NULL;
++    }
++
++    result->u8[3] = val;
++    return result;
+ }
+ 
+ ipv4_addr_t *ipv4_addr_from_str(ipv4_addr_t *result, const char *addr)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-ipv4_addr
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/network_layer/ipv4/addr
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+  88443	  34264	  78120	 200827	  3107b	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...................
+OK (19 tests)
+
+native: exiting
+
+--- stderr ---
+==331==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffeccb5b000; bottom 0x000000430000; size: 0x7ffecc72b000 (140732328488960)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

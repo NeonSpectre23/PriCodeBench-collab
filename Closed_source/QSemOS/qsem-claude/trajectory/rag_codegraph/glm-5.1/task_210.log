@@ -1,0 +1,115 @@
+============================================================
+=== Claude Session ===
+============================================================
+`PRT_LogInit` is now implemented at `src/utility/log/prt_log.c:81`. The function:
+
+1. Issues a `LOAD_FENCE()` memory barrier
+2. Returns 0 immediately if `g_logMemBase` is already set (idempotent re-init)
+3. Under `OS_OPTION_SMP`, initializes the spinlock `g_logLock` via `PRT_SplLockInit`, returning -1 on failure
+4. Stores the shared memory base address in `g_logMemBase`
+5. Issues a `STORE_FENCE()` to make the write globally visible
+6. Returns 0 on success
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/utility/log/prt_log.c
++++ src/utility/log/prt_log.c
+@@ -80,7 +80,18 @@
+ /* 只能调用一次 */
+ OS_SEC_L2_TEXT U32 PRT_LogInit(uintptr_t memBase)
+ {
+-    /* MASKED - implement this function */
++    LOAD_FENCE();
++    if (g_logMemBase != 0) {
++        return 0;
++    }
++#if defined(OS_OPTION_SMP)
++    if (PRT_SplLockInit(&g_logLock)) {
++        return -1;
++    }
++#endif
++    g_logMemBase = memBase;
++    STORE_FENCE();
++    return 0;
+ }
+ 
+ /* 从核可能需要通过该函数判断 */
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    LOAD_FENCE();
+    if (g_logMemBase != 0) {
+        return 0;
+    }
+#if defined(OS_OPTION_SMP)
+    if (PRT_SplLockInit(&g_logLock)) {
+        return -1;
+    }
+#endif
+    g_logMemBase = memBase;
+    STORE_FENCE();
+    return 0;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_PRT_LogInit.c
+[CASE] IsLogInit before init
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+[CASE] LogInit returns 0 first time
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+[CASE] IsLogInit after init
+  Expected: 0x1
+  Actual  : 0x1
+  Result  : PASS
+
+[CASE] LogInit re-init returns 0
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+[CASE] Head/Tail initial value
+  Expected: 0x1
+  Actual  : 0x1
+  Result  : PASS
+
+Pass-Rate: 100.00% (5/5)
+
+--- stderr ---
+In file included from test_PRT_LogInit.c:29:
+func_under_test.c: In function 'PRT_LogInit':
+func_under_test.c:12:18: warning: assignment to 'void *' from 'uintptr_t' {aka 'long unsigned int'} makes pointer from integer without a cast [-Wint-conversion]
+   12 |     g_logMemBase = memBase;
+      |                  ^
+test_PRT_LogInit.c: In function 'print_result':
+test_PRT_LogInit.c:34:29: warning: format '%lX' expects argument of type 'long unsigned int', but argument 2 has type 'long long int' [-Wformat=]
+   34 |     printf("  Expected: 0x%lX\n", (long long)expected);
+      |                           ~~^     ~~~~~~~~~~~~~~~~~~~
+      |                             |     |
+      |                             |     long long int
+      |                             long unsigned int
+      |                           %llX
+test_PRT_LogInit.c:35:29: warning: format '%lX' expects argument of type 'long unsigned int', but argument 2 has type 'long long int' [-Wformat=]
+   35 |     printf("  Actual  : 0x%lX\n", (long long)actual);
+      |                           ~~^     ~~~~~~~~~~~~~~~~~
+      |                             |     |
+      |                             |     long long int
+      |                             long unsigned int
+      |                           %llX
+
+
+

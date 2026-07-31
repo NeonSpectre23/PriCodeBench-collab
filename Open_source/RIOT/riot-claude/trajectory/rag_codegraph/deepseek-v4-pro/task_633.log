@@ -1,0 +1,101 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what the function does:
+
+1. **Validates variable names** (lines 94-105): Iterates through all `vars`, checking each character of each name against the same valid-character set used by `_is_valid_name_char` in `ut_process.c` — digits, ASCII letters, `_`, and `%` (for percent-encoded sequences). Returns `-ENOENT` on the first invalid character found.
+
+2. **Delegates to `ut_process_expand`** (line 107): Passes `strlen(ut)` as the template length since the input is null-terminated.
+
+The `#include <errno.h>` was added (line 29) so the `ENOENT` constant is available when compiling the inline function body.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/include/ut_process.h
++++ sys/include/ut_process.h
+@@ -26,6 +26,7 @@
+  * @author  Martine Lenders <m.lenders@fu-berlin.de>
+  */
+ 
++#include <errno.h>
+ #include <stddef.h>
+ #include <string.h>
+ 
+@@ -90,7 +91,20 @@
+                                         size_t vars_len,
+                                         char *uri, size_t *uri_len)
+ {
+-    /* MASKED - implement this function */
++    for (size_t i = 0; i < vars_len; i++) {
++        const char *name = vars[i].name;
++        if (name) {
++            for (const char *c = name; *c != '\0'; c++) {
++                if (!((*c >= '0' && *c <= '9') ||
++                      (*c >= 'A' && *c <= 'Z') ||
++                      (*c >= 'a' && *c <= 'z') ||
++                      *c == '_' || *c == '%')) {
++                    return -ENOENT;
++                }
++            }
++        }
++    }
++    return ut_process_expand(ut, strlen(ut), vars, vars_len, uri, uri_len);
+ }
+ 
+ #ifdef __cplusplus
+
+
+============================================================
+=== ILLEGAL MODIFICATIONS ===
+============================================================
+integrity violation: code outside target function changed
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-ut_process
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/ut_process
+   text	   data	    bss	    dec	    hex	filename
+ 110119	  43504	  78304	 231927	  389f7	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.............
+OK (13 tests)
+
+native: exiting
+
+--- stderr ---
+==332==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc1a22a000; bottom 0x000000437000; size: 0x7ffc19df3000 (140720742543360)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

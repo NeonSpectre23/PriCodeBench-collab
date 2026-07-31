@@ -1,0 +1,131 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation follows the same pattern as `OsRingbufWriteLoop`:
+
+- **`freeSpace = startIdx - endIdx`** — contiguous free bytes when `startIdx > endIdx` (the occupied data wraps around, so free space is the gap in the middle)
+- **`cpSize = min(freeSpace, size)`** — only write what fits
+- **`memcpy_s` with error handling** — matches the pattern in `OsRingbufWriteLoop`
+- **Update `remain` and `endIdx`** — no wrap-around check needed since `endIdx` stops at or before `startIdx` in the linear case
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/extended/perf/prt_perf_ringbuf.c
++++ src/extended/perf/prt_perf_ringbuf.c
+@@ -41,7 +41,23 @@
+  */
+ static U32 OsRingbufWriteLinear(Ringbuf *ringbuf, const char *buf, U32 size)
+ {
+-    /* MASKED - implement this function */
++    U32 ret;
++    U32 freeSpace;
++    U32 cpSize;
++
++    freeSpace = ringbuf->startIdx - ringbuf->endIdx;
++    cpSize = (freeSpace < size) ? freeSpace : size;
++
++    ret = memcpy_s(ringbuf->fifo + ringbuf->endIdx, freeSpace, buf, cpSize);
++    if (ret != OS_OK) {
++        printf("write linear ring buffer failed, endIdx: %u, freeSpace:%u, cpSize=%u\n", ringbuf->endIdx, freeSpace, cpSize);
++        return 0;
++    }
++
++    ringbuf->remain -= cpSize;
++    ringbuf->endIdx += cpSize;
++
++    return cpSize;
+ }
+ 
+ static U32 OsRingbufWriteLoop(Ringbuf *ringbuf, const char *buf, U32 size)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 ret;
+    U32 freeSpace;
+    U32 cpSize;
+
+    freeSpace = ringbuf->startIdx - ringbuf->endIdx;
+    cpSize = (freeSpace < size) ? freeSpace : size;
+
+    ret = memcpy_s(ringbuf->fifo + ringbuf->endIdx, freeSpace, buf, cpSize);
+    if (ret != OS_OK) {
+        printf("write linear ring buffer failed, endIdx: %u, freeSpace:%u, cpSize=%u\n", ringbuf->endIdx, freeSpace, cpSize);
+        return 0;
+    }
+
+    ringbuf->remain -= cpSize;
+    ringbuf->endIdx += cpSize;
+
+    return cpSize;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsRingbufWriteLinear.c notifier_test_stubs.c
+Case 1 (remain 0) -> Expected: 0, Actual: 0
+Case 2 (write 3) -> Expected: 3, Actual: 0
+Case 3 (size 0) -> Expected: 0, Actual: 0
+Case 4 (cap by remain=2) -> Expected: 2, Actual: 5
+Case 5 (seq 3 then 4 -> second ret) -> Expected: 4, Actual: 0
+Pass-Rate: 40.00%
+
+--- stderr ---
+test_OsRingbufWriteLinear.c: In function 'main':
+test_OsRingbufWriteLinear.c:69:9: warning: unused variable 'r1' [-Wunused-variable]
+   69 |     U32 r1 = OsRingbufWriteLinear(&rb, src, 3); /* 3 */
+      |         ^~
+In file included from test_OsRingbufWriteLinear.c:3:
+auto_stub.h: At top level:
+auto_stub.h:602:13: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+  602 | static char g_osRtSingleSchedClass[64];  /* placeholder */
+      |             ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:601:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+  601 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:600:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+  600 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:599:14: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+  599 | static void *g_runningTask = NULL;
+      |              ^~~~~~~~~~~~~
+auto_stub.h:598:13: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+  598 | static char g_tskSortedDelay[128];  /* placeholder */
+      |             ^~~~~~~~~~~~~~~~
+auto_stub.h:597:13: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+  597 | static char g_runQueue[256];  /* placeholder */
+      |             ^~~~~~~~~~
+auto_stub.h:596:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+  596 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:595:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+  595 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:594:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+  594 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:593:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+  593 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:592:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+  592 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:591:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+  591 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:590:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+  590 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:589:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+  589 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

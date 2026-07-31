@@ -1,0 +1,88 @@
+============================================================
+=== Claude Session ===
+============================================================
+The function is implemented. Here's the logic:
+
+- **count == 0**: immediately returns `-E2BIG` (no room even for a null terminator)
+- **Normal case**: copies up to `count - 1` characters, then null-terminates at position `i`
+- **Truncation check**: if `src[i]` isn't null after the loop, the source was too long, so return `-E2BIG`; otherwise return `i` (the number of chars copied, excluding the null terminator)
+
+This matches all five test cases in `tests-libc.c` — including the exact-fit case where 7 chars fill an 8-byte buffer (returns 7) and the overflow case where 8+ chars in an 8-byte buffer truncates to 7 chars with `-E2BIG`.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/libc/string.c
++++ sys/libc/string.c
+@@ -21,7 +21,22 @@
+ 
+ ssize_t strscpy(char *dest, const char *src, size_t count)
+ {
+-    /* MASKED - implement this function */
++    size_t i;
++
++    if (count == 0) {
++        return -E2BIG;
++    }
++
++    for (i = 0; i < count - 1 && src[i] != '\0'; i++) {
++        dest[i] = src[i];
++    }
++    dest[i] = '\0';
++
++    if (src[i] != '\0') {
++        return -E2BIG;
++    }
++
++    return i;
+ }
+ 
+ const void *memchk(const void *data, uint8_t c, size_t len)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-libc
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/boards/common/native/drivers
+   text	   data	    bss	    dec	    hex	filename
+  79414	  32272	  78120	 189806	  2e56e	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+......
+OK (6 tests)
+
+native: exiting
+
+--- stderr ---
+==318==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc16c5a000; bottom 0x00000042d000; size: 0x7ffc1682d000 (140720686157824)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

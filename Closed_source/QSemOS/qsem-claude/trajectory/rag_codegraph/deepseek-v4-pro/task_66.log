@@ -1,0 +1,103 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what was done:
+
+The non-SMP `OsSwTmrGetRemain` (line 63-88) was implemented by computing the remaining ticks until a software timer expires. The non-SMP variant uses a **sort link wheel** (cursor-based circular buffer with delta-encoded roll numbers) rather than absolute tick comparison like the SMP variant:
+
+1. **Slot distance** (`temp`): Computes how many slots remain from the current cursor position to the timer's target slot, wrapping around the sort link if the target slot ≤ cursor.
+2. **Roll number accumulation**: Walks backward through the linked list from the timer node to the slot head, summing the delta-encoded roll numbers of all nodes between.
+3. **Total ticks**: `(accumulated_rolls × OS_SWTMR_SORTLINK_LEN) + slot_distance`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/timer/swtmr/prt_swtmr_minor.c
++++ src/core/kernel/timer/swtmr/prt_swtmr_minor.c
+@@ -62,7 +62,29 @@
+ #else
+ OS_SEC_L4_TEXT U32 OsSwTmrGetRemain(struct TagSwTmrCtrl *swtmr)
+ {
+-    /* MASKED - implement this function */
++    U32 retValue = 0;
++    U32 temp;
++    struct TagSwTmrCtrl *timer = NULL;
++    struct TagListObject *listObject = NULL;
++
++    temp = UWSORTINDEX(swtmr->idxRollNum);
++    if (temp <= g_tmrSortLink.cursor) {
++        temp = temp + OS_SWTMR_SORTLINK_LEN;
++    }
++    temp -= g_tmrSortLink.cursor;
++
++    listObject = g_tmrSortLink.sortLink + (uintptr_t)UWSORTINDEX(swtmr->idxRollNum);
++
++    timer = swtmr;
++
++    while (timer != (struct TagSwTmrCtrl *)listObject) {
++        retValue += UWROLLNUM(timer->idxRollNum);
++        timer = timer->prev;
++    }
++    retValue = retValue * OS_SWTMR_SORTLINK_LEN;
++    retValue = retValue + temp;
++
++    return retValue;
+ }
+ #endif
+ /*
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 retValue = 0;
+    U32 temp;
+    struct TagSwTmrCtrl *timer = NULL;
+    struct TagListObject *listObject = NULL;
+
+    temp = UWSORTINDEX(swtmr->idxRollNum);
+    if (temp <= g_tmrSortLink.cursor) {
+        temp = temp + OS_SWTMR_SORTLINK_LEN;
+    }
+    temp -= g_tmrSortLink.cursor;
+
+    listObject = g_tmrSortLink.sortLink + (uintptr_t)UWSORTINDEX(swtmr->idxRollNum);
+
+    timer = swtmr;
+
+    while (timer != (struct TagSwTmrCtrl *)listObject) {
+        retValue += UWROLLNUM(timer->idxRollNum);
+        timer = timer->prev;
+    }
+    retValue = retValue * OS_SWTMR_SORTLINK_LEN;
+    retValue = retValue + temp;
+
+    return retValue;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test_OsSwTmrGetRemain test_OsSwTmrGetRemain.c test_support.c notifier_test_stubs.c
+ln -sf test_OsSwTmrGetRemain test
+[cursor=0, idx=50        ] expect=50, actual=50 => PASS
+[cursor=49, idx=50       ] expect=1, actual=1 => PASS
+[cursor=50, idx=50       ] expect=64, actual=64 => PASS
+[cursor=60, idx=50       ] expect=54, actual=54 => PASS
+[roll=1, idx=10, cur=0   ] expect=74, actual=74 => PASS
+
+OsSwTmrGetRemain Pass-Rate: 100.00% (5/5)
+
+
+--- stderr ---
+test_OsSwTmrGetRemain.c: In function 'main':
+test_OsSwTmrGetRemain.c:15:5: warning: implicit declaration of function 'OsSwTmrStart' [-Wimplicit-function-declaration]
+   15 |     OsSwTmrStart(&t1, 50);
+      |     ^~~~~~~~~~~~
+
+
+

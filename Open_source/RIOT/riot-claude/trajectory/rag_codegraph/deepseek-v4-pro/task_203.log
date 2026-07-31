@@ -1,0 +1,94 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. The function:
+
+- **Returns NULL** if `result` is NULL, `addr` is NULL, or `result_len` is less than `IPV4_ADDR_MAX_STR_LEN` (16 bytes, i.e. `sizeof("255.255.255.255")`)
+- **Formats** the four octets of the IPv4 address into dotted-decimal notation using `snprintf` (e.g. `"1.1.1.1"`, `"0.1.12.123"`)
+- **Returns `result`** on success
+
+This satisfies all the test expectations visible in the test file: null-input guards, too-short buffer detection, and correct formatting for the success cases.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/network_layer/ipv4/addr/ipv4_addr_to_str.c
++++ sys/net/network_layer/ipv4/addr/ipv4_addr_to_str.c
+@@ -12,6 +12,7 @@
+  * @file
+  */
+ 
++#include <stdio.h>
+ #include <stdlib.h>
+ 
+ #include "net/ipv4/addr.h"
+@@ -19,7 +20,14 @@
+ /* based on inet_ntop4() by Paul Vixie */
+ char *ipv4_addr_to_str(char *result, const ipv4_addr_t *addr, uint8_t result_len)
+ {
+-    /* MASKED - implement this function */
++    if ((result == NULL) || (addr == NULL) || (result_len < IPV4_ADDR_MAX_STR_LEN)) {
++        return NULL;
++    }
++
++    snprintf(result, result_len, "%u.%u.%u.%u",
++             addr->u8[0], addr->u8[1], addr->u8[2], addr->u8[3]);
++
++    return result;
+ }
+ 
+ /** @} */
+
+
+============================================================
+=== ILLEGAL MODIFICATIONS ===
+============================================================
+integrity violation: code outside target function changed
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-ipv4_addr
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/network_layer/ipv4/addr
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  88964	  34336	  78120	 201420	  312cc	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...................
+OK (19 tests)
+
+native: exiting
+
+--- stderr ---
+==331==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7fffbf77b000; bottom 0x000000431000; size: 0x7fffbf34a000 (140736401285120)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

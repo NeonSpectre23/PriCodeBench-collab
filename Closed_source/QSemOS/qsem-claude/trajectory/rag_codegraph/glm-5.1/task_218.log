@@ -1,0 +1,220 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `PRT_TaskDelay` now does:
+
+**Lines 111-149** of `src/core/kernel/task/smp/prt_task_lock.c`:
+
+1. **Disables interrupts** via `OsIntLock()` and validates the calling context:
+   - Returns `OS_ERRNO_TSK_DELAY_IN_INT` if called from within a hard interrupt handler (`OS_INT_ACTIVE`).
+   - Returns `OS_ERRNO_TSK_DELAY_IN_LOCK` if task scheduling is locked (`OS_TASK_LOCK_DATA != 0`).
+
+2. **`tick > 0` path**: Acquires the runqueue spinlock, removes the current task from the ready list (`OsTskReadyDel`), marks it with `OS_TSK_DELAY` status, inserts it into the sorted timeout list (`OsTskTimerAdd`) to expire at `g_uniTicks + tick`, unlocks, then triggers an immediate reschedule via `OsTskScheduleFastPs`.
+
+3. **`tick == 0` path**: Yields to the next ready task at the same priority via `OsTaskYield` (when `OS_OPTION_TASK_YIELD` is enabled), or simply returns `OS_OK` if yield support is not compiled in.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/task/smp/prt_task_lock.c
++++ src/core/kernel/task/smp/prt_task_lock.c
+@@ -110,7 +110,42 @@
+  */
+ OS_SEC_L0_TEXT U32 PRT_TaskDelay(U32 tick)
+ {
+-    /* MASKED - implement this function */
++    U32 ret;
++    uintptr_t intSave;
++    struct TagTskCb *runTask = NULL;
++
++    intSave = OsIntLock();
++
++    if (OS_INT_ACTIVE) {
++        OS_REPORT_ERROR(OS_ERRNO_TSK_DELAY_IN_INT);
++        OsIntRestore(intSave);
++        return OS_ERRNO_TSK_DELAY_IN_INT;
++    }
++
++    if (OS_TASK_LOCK_DATA != 0) {
++        OsIntRestore(intSave);
++        return OS_ERRNO_TSK_DELAY_IN_LOCK;
++    }
++    runTask = RUNNING_TASK;
++
++    if (tick > 0) {
++        OsSpinLockTaskRq(runTask);
++        OsTskReadyDel(runTask);
++        TSK_STATUS_SET(runTask, OS_TSK_DELAY);
++        OsTskTimerAdd(runTask, tick);
++        OsSpinUnlockTaskRq(runTask);
++        OsTskScheduleFastPs(intSave);
++        OsIntRestore(intSave);
++        return OS_OK;
++    }
++
++#if defined(OS_OPTION_TASK_YIELD)
++    ret = OsTaskYield(runTask->priority, OS_TSK_NULL_ID, NULL, intSave);
++#else
++    ret = OS_OK;
++#endif
++    OsIntRestore(intSave);
++    return ret;
+ }
+ 
+ #if defined(OS_OPTION_TASK_YIELD)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 ret;
+    uintptr_t intSave;
+    struct TagTskCb *runTask = NULL;
+
+    intSave = OsIntLock();
+
+    if (OS_INT_ACTIVE) {
+        OS_REPORT_ERROR(OS_ERRNO_TSK_DELAY_IN_INT);
+        OsIntRestore(intSave);
+        return OS_ERRNO_TSK_DELAY_IN_INT;
+    }
+
+    if (OS_TASK_LOCK_DATA != 0) {
+        OsIntRestore(intSave);
+        return OS_ERRNO_TSK_DELAY_IN_LOCK;
+    }
+    runTask = RUNNING_TASK;
+
+    if (tick > 0) {
+        OsSpinLockTaskRq(runTask);
+        OsTskReadyDel(runTask);
+        TSK_STATUS_SET(runTask, OS_TSK_DELAY);
+        OsTskTimerAdd(runTask, tick);
+        OsSpinUnlockTaskRq(runTask);
+        OsTskScheduleFastPs(intSave);
+        OsIntRestore(intSave);
+        return OS_OK;
+    }
+
+#if defined(OS_OPTION_TASK_YIELD)
+    ret = OsTaskYield(runTask->priority, OS_TSK_NULL_ID, NULL, intSave);
+#else
+    ret = OS_OK;
+#endif
+    OsIntRestore(intSave);
+    return ret;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_PRT_TaskDelay.c common_test.c
+===== PRT_TaskDelay =====
+[INT context error] expect=50332429 actual=50332429 -> PASS
+[error reported] expect=50332429 actual=50332429 -> PASS
+[lock held error] expect=33555214 actual=33555214 -> PASS
+[tick>0 OK] expect=0 actual=0 -> PASS
+[ready del called] expect=1 actual=1 -> PASS
+[timer add called] expect=1 actual=1 -> PASS
+[status has DELAY] expect=1 actual=1 -> PASS
+[schedule fast ps called] expect=1 actual=1 -> PASS
+[yield not enough] expect=33555216 actual=33555216 -> PASS
+[yield OK] expect=0 actual=0 -> PASS
+Pass-Rate: 100.00% (10/10)
+
+--- stderr ---
+In file included from common_test.h:33,
+                 from test_PRT_TaskDelay.c:1:
+auto_stub.h:1342:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1342 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1341:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1341 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1340:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1340 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1339:14: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+ 1339 | static void *g_runningTask = NULL;
+      |              ^~~~~~~~~~~~~
+auto_stub.h:1338:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1338 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1337:13: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1337 | static char g_runQueue[256];  /* placeholder */
+      |             ^~~~~~~~~~
+auto_stub.h:1336:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1336 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:1335:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1335 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1334:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1334 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1333:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1333 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1332:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1332 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1331:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1331 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1330:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1330 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1329:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1329 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+In file included from common_test.h:33,
+                 from common_test.c:1:
+auto_stub.h:1342:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1342 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1341:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1341 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1340:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1340 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1339:14: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+ 1339 | static void *g_runningTask = NULL;
+      |              ^~~~~~~~~~~~~
+auto_stub.h:1338:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1338 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1337:13: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1337 | static char g_runQueue[256];  /* placeholder */
+      |             ^~~~~~~~~~
+auto_stub.h:1336:14: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1336 | static void *g_tskCbArray = NULL;
+      |              ^~~~~~~~~~~~
+auto_stub.h:1335:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1335 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1334:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1334 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1333:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1333 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1332:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1332 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1331:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1331 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1330:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1330 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1329:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1329 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

@@ -1,0 +1,117 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `gnrc_pktbuf_mark` does:
+
+**Validation**: Returns NULL if `pkt == NULL`, `size == 0`, `size > pkt->size`, or `pkt->data == NULL` (per the API contract).
+
+**Allocation**: Allocates just a `gnrc_pktsnip_t` descriptor from the static buffer — no data allocation needed since data stays in place.
+
+**Two cases:**
+- **`size == pkt->size`**: The new header takes all the data; the original snip gets NULL data and size 0 (per the docs: "the resulting snip will point to NULL in its data field and its size field will be 0").
+- **`size < pkt->size`**: The new header gets the first `size` bytes (same pointer as `pkt->data`), and `pkt->data` is advanced by `size` bytes with its size reduced accordingly.
+
+**Chain linkage**: The new header is inserted after `pkt` in the snip chain (`header->next = pkt->next`, `pkt->next = header`), matching the malloc implementation's behavior.
+
+The key difference from the malloc version is that no data copying or reallocation is needed — the static buffer's data stays at the same address, only pointers are adjusted.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/gnrc/pktbuf_static/gnrc_pktbuf_static.c
++++ sys/net/gnrc/pktbuf_static/gnrc_pktbuf_static.c
+@@ -98,7 +98,38 @@
+ 
+ gnrc_pktsnip_t *gnrc_pktbuf_mark(gnrc_pktsnip_t *pkt, size_t size, gnrc_nettype_t type)
+ {
+-    /* MASKED - implement this function */
++    gnrc_pktsnip_t *header;
++
++    if ((size == 0) || (pkt == NULL) || (size > pkt->size) || (pkt->data == NULL)) {
++        DEBUG("pktbuf: size == 0 (was %" PRIuSIZE ") or pkt == NULL (was %p) or "
++              "size > pkt->size (was %" PRIuSIZE ") or pkt->data == NULL (was %p)\n",
++              size, (void *)pkt, (pkt ? pkt->size : 0),
++              (pkt ? pkt->data : NULL));
++        return NULL;
++    }
++
++    mutex_lock(&gnrc_pktbuf_mutex);
++
++    header = _pktbuf_alloc(sizeof(gnrc_pktsnip_t));
++    if (header == NULL) {
++        DEBUG("pktbuf: could not allocate new packet snip\n");
++        mutex_unlock(&gnrc_pktbuf_mutex);
++        return NULL;
++    }
++
++    if (size == pkt->size) {
++        _set_pktsnip(header, pkt->next, pkt->data, size, type);
++        _set_pktsnip(pkt, header, NULL, 0, pkt->type);
++    }
++    else {
++        _set_pktsnip(header, pkt->next, pkt->data, size, type);
++        pkt->data = ((uint8_t *)pkt->data) + size;
++        pkt->size -= size;
++        pkt->next = header;
++    }
++
++    mutex_unlock(&gnrc_pktbuf_mutex);
++    return header;
+ }
+ 
+ int gnrc_pktbuf_realloc_data(gnrc_pktsnip_t *pkt, size_t size)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-pktbuf
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+   text	   data	    bss	    dec	    hex	filename
+ 120035	  38864	  84456	 243355	  3b69b	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...................
+gnrc_pktbuf_tests.test_pktbuf_mark__success_large (tests/unittests/tests-pktbuf/tests-pktbuf.c 373) exp 0 was -28
+.
+gnrc_pktbuf_tests.test_pktbuf_mark__success_aligned (tests/unittests/tests-pktbuf/tests-pktbuf.c 419) exp 0 was -28
+.
+gnrc_pktbuf_tests.test_pktbuf_mark__success_small (tests/unittests/tests-pktbuf/tests-pktbuf.c 464) exp 0 was 70
+..................
+--- stderr ---
+==343==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc8d607000; bottom 0x000000439000; size: 0x7ffc8d1ce000 (140722675965952)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+bash: line 1:   343 Segmentation fault      (core dumped) /tmp/build/bin/native64/tests_unittests.elf
+
+
+

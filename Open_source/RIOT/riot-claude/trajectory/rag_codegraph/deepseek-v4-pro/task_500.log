@@ -1,0 +1,108 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation:
+
+1. Finds the snip preceding `snip` in the list using `gnrc_pkt_prev_snip()`.
+2. If a predecessor exists (`prev != NULL`), it links past the deleted snip: `prev->next = snip->next`.
+3. If no predecessor exists and the snip is the head (`pkt == snip`), the new head becomes `snip->next`.
+4. Clears `snip->next` to detach it from the list.
+5. Returns the (possibly updated) head of the packet.
+
+This matches the pattern established by the other functions in the file — `gnrc_pkt_append` handles the empty-list case similarly, and `gnrc_pkt_prev_snip` is the standard lookup used throughout.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/include/net/gnrc/pkt.h
++++ sys/include/net/gnrc/pkt.h
+@@ -211,7 +211,17 @@
+ static inline gnrc_pktsnip_t *gnrc_pkt_delete(gnrc_pktsnip_t *pkt,
+                                               gnrc_pktsnip_t *snip)
+ {
+-    /* MASKED - implement this function */
++    gnrc_pktsnip_t *prev = gnrc_pkt_prev_snip(pkt, snip);
++
++    if (prev != NULL) {
++        prev->next = snip->next;
++    }
++    else if (pkt == snip) {
++        pkt = snip->next;
++    }
++
++    snip->next = NULL;
++    return pkt;
+ }
+ 
+ /**
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-pkt
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/event
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/evtimer
+"make" -C /workspace/sys/fmt
+"make" -C /workspace/sys/frac
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/luid
+"make" -C /workspace/sys/net/crosslayer/inet_csum
+"make" -C /workspace/sys/net/gnrc
+"make" -C /workspace/sys/net/link_layer/l2util
+"make" -C /workspace/sys/net/gnrc/netapi
+"make" -C /workspace/sys/net/netif
+"make" -C /workspace/sys/net/gnrc/netif
+"make" -C /workspace/sys/net/network_layer/icmpv6
+"make" -C /workspace/sys/net/network_layer/ipv6/addr
+"make" -C /workspace/sys/net/network_layer/ipv6/hdr
+"make" -C /workspace/sys/random
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/ztimer
+"make" -C /workspace/sys/net/gnrc/netreg
+"make" -C /workspace/sys/net/gnrc/network_layer/icmpv6
+"make" -C /workspace/sys/net/gnrc/netif/hdr
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/hdr
+"make" -C /workspace/sys/net/gnrc/network_layer/ipv6/nib
+"make" -C /workspace/sys/net/gnrc/network_layer/ndp
+"make" -C /workspace/sys/net/gnrc/pkt
+"make" -C /workspace/sys/net/gnrc/pktbuf
+"make" -C /workspace/sys/net/gnrc/pktbuf_static
+   text	   data	    bss	    dec	    hex	filename
+ 153081	  43280	 103784	 300145	  49471	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+..............
+--- stderr ---
+==587==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffe15891000; bottom 0x000000442000; size: 0x7ffe1544f000 (140729255260160)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+bash: line 1:   587 Segmentation fault      (core dumped) /tmp/build/bin/native64/tests_unittests.elf
+
+
+

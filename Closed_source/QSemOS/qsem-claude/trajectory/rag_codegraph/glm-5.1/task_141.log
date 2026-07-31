@@ -1,0 +1,171 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's what `OsFirstTimeSwitch` does, line by line:
+
+1. **`OsTskHighestSet()`** — scans the ready queue and sets `g_highestTask` to the highest-priority ready task's TCB
+2. **`RUNNING_TASK = g_highestTask`** — makes that task the currently-running task
+3. **`TSK_STATUS_SET(RUNNING_TASK, OS_TSK_RUNNING)`** — sets the `OS_TSK_RUNNING` bit in the task's status
+4. **`RUNNING_TASK->startTime = OsCurCycleGet64()`** (if `OS_OPTION_RR_SCHED` is enabled) — initializes the round-robin time slice tracking
+5. **`OsTskContextLoad((uintptr_t)RUNNING_TASK)`** — restores the first task's hardware context and transfers control to it; execution never returns
+
+This is a cold-start path, contrasting with `OsMainSchedule` which handles hot context switches. Key differences: no previous task exists (so no status clearing, no switch hook), and `OsTskHighestSet` must be called explicitly to populate `g_highestTask` (in hot paths it's already maintained by the ready queue operations).
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/sched/prt_sched_single.c
++++ src/core/kernel/sched/prt_sched_single.c
+@@ -107,7 +107,15 @@
+  */
+ OS_SEC_L4_TEXT void OsFirstTimeSwitch(void)
+ {
+-    /* MASKED - implement this function */
++    OsTskHighestSet();
++    RUNNING_TASK = g_highestTask;
++    TSK_STATUS_SET(RUNNING_TASK, OS_TSK_RUNNING);
++#if defined(OS_OPTION_RR_SCHED)
++    RUNNING_TASK->startTime = OsCurCycleGet64();
++#endif
++    OsTskContextLoad((uintptr_t)RUNNING_TASK);
++    // never get here
++    return;
+ }
+ 
+ /*
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    OsTskHighestSet();
+    RUNNING_TASK = g_highestTask;
+    TSK_STATUS_SET(RUNNING_TASK, OS_TSK_RUNNING);
+#if defined(OS_OPTION_RR_SCHED)
+    RUNNING_TASK->startTime = OsCurCycleGet64();
+#endif
+    OsTskContextLoad((uintptr_t)RUNNING_TASK);
+    // never get here
+    return;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsFirstTimeSwitch.c test_support.c notifier_test_stubs.c
+[Case] Highest set
+  Expect: 0
+  Actual: 0
+  Result: PASS
+[Case] RUNNING_TASK == highest
+  Expect: 1
+  Actual: 1
+  Result: PASS
+[Case] Running flag set
+  Expect: 1
+  Actual: 1
+  Result: PASS
+[Case] startTime initialized
+  Expect: 1
+  Actual: 1
+  Result: PASS
+[Case] Context loaded once
+  Expect: 1
+  Actual: 1
+  Result: PASS
+Pass-Rate: 100.00%
+
+--- stderr ---
+In file included from test_OsFirstTimeSwitch.c:11:
+func_under_test.c: In function 'OsFirstTimeSwitch':
+func_under_test.c:3:5: warning: implicit declaration of function 'OsTskHighestSet' [-Wimplicit-function-declaration]
+    3 |     OsTskHighestSet();
+      |     ^~~~~~~~~~~~~~~
+func_under_test.c:7:31: warning: implicit declaration of function 'OsCurCycleGet64' [-Wimplicit-function-declaration]
+    7 |     RUNNING_TASK->startTime = OsCurCycleGet64();
+      |                               ^~~~~~~~~~~~~~~
+func_under_test.c:9:5: warning: implicit declaration of function 'OsTskContextLoad' [-Wimplicit-function-declaration]
+    9 |     OsTskContextLoad((uintptr_t)RUNNING_TASK);
+      |     ^~~~~~~~~~~~~~~~
+test_OsFirstTimeSwitch.c: In function 'main':
+test_OsFirstTimeSwitch.c:32:5: warning: implicit declaration of function 'reset_test_state' [-Wimplicit-function-declaration]
+   32 |     reset_test_state();
+      |     ^~~~~~~~~~~~~~~~
+In file included from prt_hook_external.h:2,
+                 from test_OsFirstTimeSwitch.c:8:
+auto_stub.h: At top level:
+auto_stub.h:1650:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1650 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1649:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1649 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1648:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1648 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1646:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1646 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1645:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1645 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1644:25: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1644 | static struct TagTskCb *g_tskCbArray = NULL;
+      |                         ^~~~~~~~~~~~
+auto_stub.h:1643:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1643 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1640:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1640 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1639:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1639 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1638:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1638 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1637:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1637 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+In file included from prt_hook_external.h:2,
+                 from test_support.c:4:
+auto_stub.h:1650:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1650 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1649:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1649 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1648:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1648 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1646:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1646 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1645:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1645 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1644:25: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1644 | static struct TagTskCb *g_tskCbArray = NULL;
+      |                         ^~~~~~~~~~~~
+auto_stub.h:1643:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1643 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1640:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1640 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1639:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1639 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1638:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1638 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1637:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1637 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

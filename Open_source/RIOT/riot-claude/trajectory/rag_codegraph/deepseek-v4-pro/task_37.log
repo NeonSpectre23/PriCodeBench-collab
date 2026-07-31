@@ -1,0 +1,120 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `coap_build_reply` now does:
+
+- **RST messages** (`code == COAP_CODE_EMPTY`): Builds a RST header with no token. Used for error/ping responses in `coap_handle_req` (lines 570, 589).
+- **Normal replies**: Maps CON→ACK and NON→NON, preserving the request's token.
+- **No-Response check**: Validates the No-Response option (matching the pattern in `coap_build_reply_header` at line 662), returning `-ECANCELED` if the client suppressed this response class.
+- **Buffer validation**: Returns `-ENOBUFS` if the header alone won't fit, `-ENOSPC` if header+payload won't fit.
+- **Return value**: `header_len + payload_len` per the documented API contract, so callers get the total message length.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/net/application_layer/nanocoap/nanocoap.c
++++ sys/net/application_layer/nanocoap/nanocoap.c
+@@ -737,7 +737,53 @@
+ ssize_t coap_build_reply(coap_pkt_t *pkt, unsigned code,
+                          uint8_t *rbuf, unsigned rlen, unsigned payload_len)
+ {
+-    /* MASKED - implement this function */
++    unsigned tkl;
++    uint8_t type;
++    const void *token;
++
++    if (code == COAP_CODE_EMPTY) {
++        type = COAP_TYPE_RST;
++        tkl = 0;
++        token = NULL;
++    } else {
++        type = coap_get_type(pkt) == COAP_TYPE_CON
++             ? COAP_TYPE_ACK
++             : COAP_TYPE_NON;
++        tkl = coap_get_token_len(pkt);
++        token = coap_get_token(pkt);
++    }
++
++    size_t hdr_len = sizeof(coap_udp_hdr_t) + tkl;
++
++    if (IS_USED(MODULE_NANOCOAP_TOKEN_EXT)) {
++        hdr_len += 2;
++    }
++
++    if (hdr_len > rlen) {
++        return -ENOBUFS;
++    }
++
++    if (hdr_len + payload_len > rlen) {
++        return -ENOSPC;
++    }
++
++    hdr_len = coap_build_udp_hdr(rbuf, rlen, type, token, tkl,
++                                 code, coap_get_id(pkt));
++
++    if (code != COAP_CODE_EMPTY) {
++        uint32_t no_response;
++        if (coap_opt_get_uint(pkt, COAP_OPT_NO_RESPONSE, &no_response) == 0) {
++            const uint8_t no_response_index = (code >> 5) - 1;
++            assume(no_response_index < 7);
++
++            const uint8_t mask = 1 << no_response_index;
++            if (no_response & mask) {
++                return -ECANCELED;
++            }
++        }
++    }
++
++    return hdr_len + payload_len;
+ }
+ 
+ ssize_t coap_build_udp_hdr(void *buf, size_t buf_len, uint8_t type,
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-nanocoap
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/net/application_layer/nanocoap
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+ 147780	  36040	  78120	 261940	  3ff34	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.....................................
+OK (37 tests)
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffc81330000; bottom 0x00000043f000; size: 0x7ffc80ef1000 (140722471636992)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

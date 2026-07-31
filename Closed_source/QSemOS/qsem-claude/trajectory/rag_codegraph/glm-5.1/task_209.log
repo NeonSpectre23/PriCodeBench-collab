@@ -1,0 +1,154 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `PRT_LogFormat` does, mirroring the structure of `PRT_Log` at `prt_log.c:262`:
+
+1. **Memory barrier** (`LOAD_FENCE()`) before reading shared state
+2. **Init check** — returns `-1` if `PRT_LogInit` hasn't been called
+3. **Input validation** — returns `-1` if level/facility are invalid or `fmt` is `NULL`
+4. **Filter check** — returns `0` (silently suppressed) if logging is off or the message's level is below the configured filter threshold for that facility
+5. **Format** — uses `va_list` with `vsnprintf_s` to format into a stack buffer of `LOG_MAX_SIZE` (992 bytes), capped at `sizeof(buf) - 1` to leave room for the null terminator
+6. **Post-format checks** — returns `-1` on format error (`len < 0`), returns `0` for empty output (`len == 0`), and handles truncation (`len > LOG_MAX_SIZE - 1`)
+7. **Write** — delegates to the internal `OsLog` function which handles the ring-buffer copy, timestamp, and validity flag
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/utility/log/prt_log.c
++++ src/utility/log/prt_log.c
+@@ -281,5 +281,33 @@
+ 
+ extern U32 PRT_LogFormat(enum OsLogLevel level, enum OsLogFacility facility, const char *fmt, ...)
+ {
+-    /* MASKED - implement this function */
+-}
++    va_list ap;
++    char buf[LOG_MAX_SIZE];
++    int len;
++
++    LOAD_FENCE();
++    if (g_logMemBase == 0) {
++        return -1;
++    }
++    if (OsCheckLog(level, facility) || fmt == NULL) {
++        return -1;
++    }
++    if ((!g_logOn) || (level >= g_logFilter[facility - OS_LOG_F0])) {
++        return 0;
++    }
++
++    va_start(ap, fmt);
++    len = vsnprintf_s(buf, sizeof(buf), sizeof(buf) - 1, fmt, ap);
++    va_end(ap);
++
++    if (len < 0) {
++        return -1;
++    }
++    if (len == 0) {
++        return 0;
++    }
++    if (len > LOG_MAX_SIZE - 1) {
++        len = LOG_MAX_SIZE - 1;
++    }
++    return OsLog(level, facility, buf, (size_t)len);
++}
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    va_list ap;
+    char buf[LOG_MAX_SIZE];
+    int len;
+
+    LOAD_FENCE();
+    if (g_logMemBase == 0) {
+        return -1;
+    }
+    if (OsCheckLog(level, facility) || fmt == NULL) {
+        return -1;
+    }
+    if ((!g_logOn) || (level >= g_logFilter[facility - OS_LOG_F0])) {
+        return 0;
+    }
+
+    va_start(ap, fmt);
+    len = vsnprintf_s(buf, sizeof(buf), sizeof(buf) - 1, fmt, ap);
+    va_end(ap);
+
+    if (len < 0) {
+        return -1;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    if (len > LOG_MAX_SIZE - 1) {
+        len = LOG_MAX_SIZE - 1;
+    }
+    return OsLog(level, facility, buf, (size_t)len);
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_PRT_LogFormat.c
+[CASE] invalid level
+  Expected: 0xFFFFFFFFFFFFFFFF
+  Actual  : 0xFFFFFFFF
+  Result  : PASS
+
+[CASE] invalid facility
+  Expected: 0xFFFFFFFFFFFFFFFF
+  Actual  : 0xFFFFFFFF
+  Result  : PASS
+
+[CASE] null fmt
+  Expected: 0xFFFFFFFFFFFFFFFF
+  Actual  : 0xFFFFFFFF
+  Result  : PASS
+
+[CASE] formatted write
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+[CASE] info filtered under ERR
+  Expected: 0x0
+  Actual  : 0x0
+  Result  : PASS
+
+Pass-Rate: 100.00% (5/5)
+
+--- stderr ---
+test_PRT_LogFormat.c: In function 'OsLog':
+test_PRT_LogFormat.c:55:27: warning: unused parameter 'level' [-Wunused-parameter]
+   55 | U32 OsLog(enum OsLogLevel level, enum OsLogFacility facility, const char *str, size_t strLen) {
+      |           ~~~~~~~~~~~~~~~~^~~~~
+test_PRT_LogFormat.c:55:53: warning: unused parameter 'facility' [-Wunused-parameter]
+   55 | U32 OsLog(enum OsLogLevel level, enum OsLogFacility facility, const char *str, size_t strLen) {
+      |                                  ~~~~~~~~~~~~~~~~~~~^~~~~~~~
+test_PRT_LogFormat.c:55:75: warning: unused parameter 'str' [-Wunused-parameter]
+   55 | U32 OsLog(enum OsLogLevel level, enum OsLogFacility facility, const char *str, size_t strLen) {
+      |                                                               ~~~~~~~~~~~~^~~
+test_PRT_LogFormat.c: In function 'print_result':
+test_PRT_LogFormat.c:74:29: warning: format '%lX' expects argument of type 'long unsigned int', but argument 2 has type 'long long int' [-Wformat=]
+   74 |     printf("  Expected: 0x%lX\n", (long long)expected);
+      |                           ~~^     ~~~~~~~~~~~~~~~~~~~
+      |                             |     |
+      |                             |     long long int
+      |                             long unsigned int
+      |                           %llX
+test_PRT_LogFormat.c:75:29: warning: format '%lX' expects argument of type 'long unsigned int', but argument 2 has type 'long long int' [-Wformat=]
+   75 |     printf("  Actual  : 0x%lX\n", (long long)((U32)actual));
+      |                           ~~^     ~~~~~~~~~~~~~~~~~~~~~~~~
+      |                             |     |
+      |                             |     long long int
+      |                             long unsigned int
+      |                           %llX
+
+
+

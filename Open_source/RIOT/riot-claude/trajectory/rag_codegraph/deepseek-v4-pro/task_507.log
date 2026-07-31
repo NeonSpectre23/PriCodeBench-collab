@@ -1,0 +1,94 @@
+============================================================
+=== Claude Session ===
+============================================================
+The function now reads:
+
+```c
+static inline gnrc_pktqueue_t *gnrc_pktqueue_remove(gnrc_pktqueue_t **queue, gnrc_pktqueue_t *node)
+{
+    LL_DELETE(*queue, node);
+    return node;
+}
+```
+
+`LL_DELETE` from `utlist.h` handles the singly-linked list removal — it traverses the list to find and unlink `node`, updating the head pointer (`*queue`) if the removed node was the first element. The function returns the removed node, matching the documented contract.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/include/net/gnrc/pktqueue.h
++++ sys/include/net/gnrc/pktqueue.h
+@@ -59,7 +59,8 @@
+  */
+ static inline gnrc_pktqueue_t *gnrc_pktqueue_remove(gnrc_pktqueue_t **queue, gnrc_pktqueue_t *node)
+ {
+-    /* MASKED - implement this function */
++    LL_DELETE(*queue, node);
++    return node;
+ }
+ 
+ /**
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-pktqueue
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  84487	  32232	  78208	 194927	  2f96f	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...
+--- stderr ---
+==318==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffeaffaa000; bottom 0x00000042e000; size: 0x7ffeafb7c000 (140731846475776)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+AddressSanitizer:DEADLYSIGNAL
+=================================================================
+==318==ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0x00000040aed4 bp 0x000000429ee0 sp 0x000000429ee0 T0)
+==318==The signal is caused by a READ memory access.
+==318==Hint: address points to the zero page.
+    #0 0x40aed4 in gnrc_pktqueue_remove /workspace/sys/include/net/gnrc/pktqueue.h:62
+    #1 0x40c126 in test_pktqueue_remove /workspace/tests/unittests/tests-pktqueue/tests-pktqueue.c:104
+    #2 0x408b52 in TestCase_run /workspace/sys/embunit/TestCase.c:58
+    #3 0x4089ac in TestCaller_run /workspace/sys/embunit/TestCaller.c:54
+    #4 0x409106 in TestRunner_runTest /workspace/sys/embunit/TestRunner.c:99
+    #5 0x40cf07 in tests_pktqueue /workspace/tests/unittests/tests-pktqueue/tests-pktqueue.c:170
+    #6 0x402967 in main /workspace/tests/unittests/main.c:47
+    #7 0x40378d in main_trampoline /workspace/core/lib/init.c:60
+    #8 0x7f7e3feb2f7f  (/lib/x86_64-linux-gnu/libc.so.6+0x5ef7f) (BuildId: 328820b908de8ea1ef79afa8995e302e819163d7)
+
+AddressSanitizer can not provide additional info.
+SUMMARY: AddressSanitizer: SEGV /workspace/sys/include/net/gnrc/pktqueue.h:62 in gnrc_pktqueue_remove
+==318==ABORTING
+
+[HARNESS] Test binary may not have executed — no embUnit output or shell error detected.
+
+
+

@@ -1,0 +1,90 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is in place. Here's what the function does:
+
+- **`OS_TIMER_CREATED`**: Timer hasn't been started — returns `idxRollNum` directly (the configured interval stored there).
+- **`OS_TIMER_EXPIRED`**: Timer already fired — returns 0 ticks remaining.
+- **Default (RUNNING)**: Delegates to `OsSwTmrGetRemain()`, which correctly handles both SMP (uses `expectedTick - g_uniTicks`) and non-SMP (walks the timer wheel linked list) variants already defined in the same file.
+
+The interrupt lock/unlock is consistent with the pattern used throughout the file (e.g., `OsSwTmrStop`, `OsSwTmrStartTimer`, `OsSwTmrQuery`).
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/timer/swtmr/prt_swtmr_minor.c
++++ src/core/kernel/timer/swtmr/prt_swtmr_minor.c
+@@ -94,7 +94,25 @@
+  */
+ OS_SEC_L4_TEXT U32 OsSwTmrGetRemainTick(struct TagSwTmrCtrl *swtmr)
+ {
+-    /* MASKED - implement this function */
++    U32 temp;
++    uintptr_t intSave;
++
++    intSave = OsIntLock();
++    switch (swtmr->state & OS_SWTMR_STATUS_MASK) {
++        case OS_TIMER_CREATED:
++            OsIntRestore(intSave);
++            return (swtmr->idxRollNum);
++        case OS_TIMER_EXPIRED:
++            OsIntRestore(intSave);
++            return 0;
++        default:
++            break;
++    }
++
++    temp = OsSwTmrGetRemain(swtmr);
++
++    OsIntRestore(intSave);
++    return temp;
+ }
+ 
+ /*
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 temp;
+    uintptr_t intSave;
+
+    intSave = OsIntLock();
+    switch (swtmr->state & OS_SWTMR_STATUS_MASK) {
+        case OS_TIMER_CREATED:
+            OsIntRestore(intSave);
+            return (swtmr->idxRollNum);
+        case OS_TIMER_EXPIRED:
+            OsIntRestore(intSave);
+            return 0;
+        default:
+            break;
+    }
+
+    temp = OsSwTmrGetRemain(swtmr);
+
+    OsIntRestore(intSave);
+    return temp;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsSwTmrGetRemainTick.c test_support.c notifier_test_stubs.c
+[CREATED returns idx     ] expect=123, actual=123 => PASS
+[EXPIRED returns 0       ] expect=0, actual=0 => PASS
+[RUNNING cur0 t50        ] expect=50, actual=50 => PASS
+[RUN wrap 200->10        ] expect=2, actual=2 => PASS
+[RUN roll+10             ] expect=74, actual=74 => PASS
+
+OsSwTmrGetRemainTick Pass-Rate: 100.00% (5/5)
+
+
+--- stderr ---
+
+
+

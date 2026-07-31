@@ -1,0 +1,155 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. The `OsPerfCollectData` function at `src/extended/perf/prt_perf.c:198` now:
+
+- Iterates through `g_perfCb.sampleType` bitmask flags in order
+- Conditionally writes each field (`cpuid`, `taskId`, `eventId`, `period`, `time`, `pc`, `callChain`) to the data buffer using a byte-offset pointer
+- Returns the total byte count, which the caller (`OsPerfHandleOverFlow`) writes to the output ring buffer
+- For `PERF_RECORD_TID`, returns 0 on failure instead of the buggy bare `return` in the test stub
+- For `PERF_RECORD_CALLCHAIN`, delegates to `OsPerfBackTrace` writing `ipNr` (depth) followed by `PERF_MAX_CALLCHAIN_DEPTH` IP entries
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/extended/perf/prt_perf.c
++++ src/extended/perf/prt_perf.c
+@@ -197,7 +197,55 @@
+ 
+ static U32 OsPerfCollectData(Event *event, PerfSampleData *data, PerfRegs *regs)
+ {
+-    /* MASKED - implement this function */
++    U32 ret;
++    U32 size = 0;
++    U32 depth;
++    TskHandle threadId;
++    U32 sampleType = g_perfCb.sampleType;
++    char *p = (char *)data;
++
++    if (sampleType & PERF_RECORD_CPU) {
++        *(U32 *)(p + size) = PRT_GetCoreID();
++        size += sizeof(data->cpuid);
++    }
++
++    if (sampleType & PERF_RECORD_TID) {
++        ret = PRT_TaskSelf(&threadId);
++        if (ret != OS_OK) {
++            PRT_Printf("when perf collect data, get task info failed, ret = 0x%x\n", ret);
++            return 0;
++        }
++        *(U32 *)(p + size) = threadId;
++        size += sizeof(data->taskId);
++    }
++
++    if (sampleType & PERF_RECORD_TYPE) {
++        *(U32 *)(p + size) = event->eventId;
++        size += sizeof(data->eventId);
++    }
++
++    if (sampleType & PERF_RECORD_PERIOD) {
++        *(U32 *)(p + size) = event->period;
++        size += sizeof(data->period);
++    }
++
++    if (sampleType & PERF_RECORD_TIMESTAMP) {
++        *(U64 *)(p + size) = PRT_ClkGetCycleCount64();
++        size += sizeof(data->time);
++    }
++
++    if (sampleType & PERF_RECORD_IP) {
++        *(uintptr_t *)(p + size) = regs->pc;
++        size += sizeof(data->pc);
++    }
++
++    if (sampleType & PERF_RECORD_CALLCHAIN) {
++        depth = OsPerfBackTrace((uintptr_t *)(p + size + sizeof(data->callChain.ipNr)), PERF_MAX_CALLCHAIN_DEPTH, regs);
++        *(U32 *)(p + size) = depth;
++        size += sizeof(data->callChain.ipNr) + PERF_MAX_CALLCHAIN_DEPTH * sizeof(data->callChain.ip[0]);
++    }
++
++    return size;
+ }
+ 
+ /*
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U32 ret;
+    U32 size = 0;
+    U32 depth;
+    TskHandle threadId;
+    U32 sampleType = g_perfCb.sampleType;
+    char *p = (char *)data;
+
+    if (sampleType & PERF_RECORD_CPU) {
+        *(U32 *)(p + size) = PRT_GetCoreID();
+        size += sizeof(data->cpuid);
+    }
+
+    if (sampleType & PERF_RECORD_TID) {
+        ret = PRT_TaskSelf(&threadId);
+        if (ret != OS_OK) {
+            PRT_Printf("when perf collect data, get task info failed, ret = 0x%x\n", ret);
+            return 0;
+        }
+        *(U32 *)(p + size) = threadId;
+        size += sizeof(data->taskId);
+    }
+
+    if (sampleType & PERF_RECORD_TYPE) {
+        *(U32 *)(p + size) = event->eventId;
+        size += sizeof(data->eventId);
+    }
+
+    if (sampleType & PERF_RECORD_PERIOD) {
+        *(U32 *)(p + size) = event->period;
+        size += sizeof(data->period);
+    }
+
+    if (sampleType & PERF_RECORD_TIMESTAMP) {
+        *(U64 *)(p + size) = PRT_ClkGetCycleCount64();
+        size += sizeof(data->time);
+    }
+
+    if (sampleType & PERF_RECORD_IP) {
+        *(uintptr_t *)(p + size) = regs->pc;
+        size += sizeof(data->pc);
+    }
+
+    if (sampleType & PERF_RECORD_CALLCHAIN) {
+        depth = OsPerfBackTrace((uintptr_t *)(p + size + sizeof(data->callChain.ipNr)), PERF_MAX_CALLCHAIN_DEPTH, regs);
+        *(U32 *)(p + size) = depth;
+        size += sizeof(data->callChain.ipNr) + PERF_MAX_CALLCHAIN_DEPTH * sizeof(data->callChain.ip[0]);
+    }
+
+    return size;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I. -Wl,--allow-multiple-definition -o test test_OsPerfCollectData.c test_stubs.c
+[Size with CPU only] expect=4 actual=4 -> PASS
+[Size with CPU+TID+TYPE] expect=12 actual=12 -> PASS
+[Size with PERIOD+TIMESTAMP] expect=12 actual=12 -> PASS
+[Size with IP only] expect=8 actual=8 -> PASS
+[Size with callchain] expect=84 actual=84 -> PASS
+Pass-Rate: 100.00% (5/5)
+
+--- stderr ---
+In file included from test_OsPerfCollectData.c:1:
+test_util.h:35:13: warning: 'TU_EXPECT_TRUE' defined but not used [-Wunused-function]
+   35 | static void TU_EXPECT_TRUE(int condition, const char *name)
+      |             ^~~~~~~~~~~~~~
+test_stubs.c:99:5: warning: 'OsPerfCollectData' defined but not used [-Wunused-function]
+   99 | U32 OsPerfCollectData(Event *event, PerfSampleData *data, PerfRegs *regs) {
+      |     ^~~~~~~~~~~~~~~~~
+
+
+

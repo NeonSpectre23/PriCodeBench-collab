@@ -1,0 +1,210 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. The function `OsTaskInfoCommonGet` at `src/core/kernel/task/smp/prt_task_info.c:66` now:
+
+1. Copies **taskStatus**, **priority**, **stackSize**, and **topOfStack** from the TCB into the `TskInfo` struct
+2. Retrieves the task name via `g_taskNameGet` (if set), copies it with `strncpy_s` (truncating to `OS_TSK_NAME_LEN - 1`), and ensures null-termination. If `g_taskNameGet` is NULL, the name field is left untouched
+3. Copies **core** (core affinity), **entry** (task entry function), and sets **tcbAddr** to point to the task control block
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/task/smp/prt_task_info.c
++++ src/core/kernel/task/smp/prt_task_info.c
+@@ -65,7 +65,26 @@
+ 
+ OS_SEC_ALW_INLINE INLINE void OsTaskInfoCommonGet(struct TskInfo *taskInfo, struct TagTskCb *taskCb, TskHandle taskPid)
+ {
+-    /* MASKED - implement this function */
++    char *name = NULL;
++
++    taskInfo->taskStatus = (TskStatus)taskCb->taskStatus;
++    taskInfo->taskPrio = taskCb->priority;
++    taskInfo->stackSize = taskCb->stackSize;
++    taskInfo->topOfStack = taskCb->topOfStack;
++
++    if (g_taskNameGet != NULL) {
++        g_taskNameGet(taskPid, &name);
++
++        if (strncpy_s(taskInfo->name, sizeof(taskInfo->name), name, (sizeof(taskInfo->name) - 1)) != EOK) {
++            OS_GOTO_SYS_ERROR1();
++        }
++        taskInfo->name[OS_TSK_NAME_LEN - 1] = '\0';
++    }
++
++    taskInfo->core = taskCb->coreID;
++
++    taskInfo->entry = taskCb->taskEntry;
++    taskInfo->tcbAddr = taskCb;
+ }OS_SEC_L4_TEXT void OsTaskStackPeakCal(struct TagTskCb *taskCB, struct TskStackInfo *stackInfo)
+ {
+     (void)taskCB;
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    char *name = NULL;
+
+    taskInfo->taskStatus = (TskStatus)taskCb->taskStatus;
+    taskInfo->taskPrio = taskCb->priority;
+    taskInfo->stackSize = taskCb->stackSize;
+    taskInfo->topOfStack = taskCb->topOfStack;
+
+    if (g_taskNameGet != NULL) {
+        g_taskNameGet(taskPid, &name);
+
+        if (strncpy_s(taskInfo->name, sizeof(taskInfo->name), name, (sizeof(taskInfo->name) - 1)) != EOK) {
+            OS_GOTO_SYS_ERROR1();
+        }
+        taskInfo->name[OS_TSK_NAME_LEN - 1] = '\0';
+    }
+
+    taskInfo->core = taskCb->coreID;
+
+    taskInfo->entry = taskCb->taskEntry;
+    taskInfo->tcbAddr = taskCb;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsTaskInfoCommonGet.c notifier_test_stubs.c
+Pass-Rate: 100.00% (14/14)
+
+--- stderr ---
+In file included from test_common.h:7,
+                 from test_OsTaskInfoCommonGet.c:1:
+auto_stub.h:891: warning: "OS_GOTO_SYS_ERROR1" redefined
+  891 | #define OS_GOTO_SYS_ERROR1() OS_GOTO_SYS_ERROR()
+      | 
+auto_stub.h:29: note: this is the location of the previous definition
+   29 | #define OS_GOTO_SYS_ERROR1() do { return; } while(0)
+      | 
+test_OsTaskInfoCommonGet.c: In function 'main':
+test_OsTaskInfoCommonGet.c:31:18: warning: assignment to 'uintptr_t' {aka 'long unsigned int'} from 'void *' makes integer from pointer without a cast [-Wint-conversion]
+   31 |     t.topOfStack = (void *)0x1000;
+      |                  ^
+test_common.h:24:20: warning: comparison between pointer and integer
+   24 |     if ((expected) == (actual)) { \
+      |                    ^~
+test_OsTaskInfoCommonGet.c:43:5: note: in expansion of macro 'ASSERT_EQ_UPTR'
+   43 |     ASSERT_EQ_UPTR((uintptr_t)0x12345678, info.entry);
+      |     ^~~~~~~~~~~~~~
+test_common.h: At top level:
+test_common.h:47:12: warning: 'print_summary' defined but not used [-Wunused-function]
+   47 | static int print_summary()
+      |            ^~~~~~~~~~~~~
+test_common.h:36:13: warning: 'print_result' defined but not used [-Wunused-function]
+   36 | static void print_result(const char *case_name, U32 expected, U32 actual)
+      |             ^~~~~~~~~~~~
+auto_stub.h:1407:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1407 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1406:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1406 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1405:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1405 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1404:25: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+ 1404 | static struct TagTskCb *g_runningTask = NULL;
+      |                         ^~~~~~~~~~~~~
+auto_stub.h:1403:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1403 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1402:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1402 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1401:25: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1401 | static struct TagTskCb *g_tskCbArray = NULL;
+      |                         ^~~~~~~~~~~~
+auto_stub.h:1400:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1400 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1399:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1399 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1398:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1398 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1397:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1397 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1396:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1396 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1395:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1395 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1394:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1394 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+In file included from prt_task_internal.h:2,
+                 from notifier_test_stubs.c:3:
+auto_stub.h:891: warning: "OS_GOTO_SYS_ERROR1" redefined
+  891 | #define OS_GOTO_SYS_ERROR1() OS_GOTO_SYS_ERROR()
+      | 
+auto_stub.h:29: note: this is the location of the previous definition
+   29 | #define OS_GOTO_SYS_ERROR1() do { return; } while(0)
+      | 
+In file included from notifier_test_stubs.c:4:
+test_common.h:54:13: warning: 'print_pass_rate' defined but not used [-Wunused-function]
+   54 | static void print_pass_rate(void)
+      |             ^~~~~~~~~~~~~~~
+test_common.h:47:12: warning: 'print_summary' defined but not used [-Wunused-function]
+   47 | static int print_summary()
+      |            ^~~~~~~~~~~~~
+test_common.h:36:13: warning: 'print_result' defined but not used [-Wunused-function]
+   36 | static void print_result(const char *case_name, U32 expected, U32 actual)
+      |             ^~~~~~~~~~~~
+auto_stub.h:1407:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1407 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1406:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1406 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1405:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1405 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1404:25: warning: 'g_runningTask' defined but not used [-Wunused-variable]
+ 1404 | static struct TagTskCb *g_runningTask = NULL;
+      |                         ^~~~~~~~~~~~~
+auto_stub.h:1403:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1403 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1402:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1402 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1401:25: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1401 | static struct TagTskCb *g_tskCbArray = NULL;
+      |                         ^~~~~~~~~~~~
+auto_stub.h:1400:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1400 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1399:12: warning: 'g_tickNoRespondCnt' defined but not used [-Wunused-variable]
+ 1399 | static U32 g_tickNoRespondCnt = 0;
+      |            ^~~~~~~~~~~~~~~~~~
+auto_stub.h:1398:12: warning: 'g_uniTaskLock' defined but not used [-Wunused-variable]
+ 1398 | static U32 g_uniTaskLock = 0;
+      |            ^~~~~~~~~~~~~
+auto_stub.h:1397:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1397 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1396:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1396 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1395:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1395 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1394:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1394 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

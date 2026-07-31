@@ -1,0 +1,84 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation follows the same pattern as `rtc_set_time`:
+
+1. **`rtt_clear_alarm()`** — prevents race condition with the RTT alarm callback
+2. **`rtc_now = s`** — sets the epoch seconds
+3. **`_update_alarm(now)`** — recalculates the next RTT alarm period
+4. **`last_alarm` adjustment** — shifts `last_alarm` backward by the subsecond tick equivalent of `us` microseconds, so that `SUBSECONDS(now - last_alarm)` in `gettimeofday` returns the correct microsecond value
+
+The `(uint64_t)` cast prevents overflow when `us * RTT_SECOND` exceeds 32 bits. Since `us < US_PER_SEC`, the result is always `< RTT_SECOND`, so `SECONDS(now - last_alarm)` remains 0 — meaning `_rtc_now(now) = s` exactly, and the subsecond fraction resolves to `us` microseconds.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- drivers/rtt_rtc/rtt_rtc.c
++++ drivers/rtt_rtc/rtt_rtc.c
+@@ -213,7 +213,14 @@
+ 
+ void rtt_rtc_settimeofday(uint32_t s, uint32_t us)
+ {
+-    /* MASKED - implement this function */
++    rtt_clear_alarm();
++
++    uint32_t now = rtt_get_counter();
++    rtc_now = s;
++
++    _update_alarm(now);
++
++    last_alarm = now - ((uint64_t)us * RTT_SECOND / US_PER_SEC);
+ }
+ 
+ void rtt_rtc_gettimeofday(uint32_t *s, uint32_t *us)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-rtt_rtc
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/drivers/rtt_rtc
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/rtc_utils
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/ztimer
+   text	   data	    bss	    dec	    hex	filename
+  89070	  32224	  78728	 200022	  30d56	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+.....
+OK (5 tests)
+
+native: exiting
+
+--- stderr ---
+==348==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffe14882000; bottom 0x00000042f000; size: 0x7ffe14453000 (140729238499328)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

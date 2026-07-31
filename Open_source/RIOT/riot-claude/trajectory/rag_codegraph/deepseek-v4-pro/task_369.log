@@ -1,0 +1,103 @@
+============================================================
+=== Claude Session ===
+============================================================
+The function is implemented following the same pattern as `vfs_statvfs` right below it:
+
+1. **Null check** — validates `path` and `buf` parameters
+2. **Mount resolution** — `_find_mount` locates the mount point (and increments `open_files`)
+3. **Unsupported check** — verifies `fs_op` and `fs_op->stat` exist, decrements `open_files` and returns `-EPERM` if not
+4. **Call** — zeros the buffer, calls the FS-specific `stat`, decrements `open_files`, and returns the result
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/vfs/vfs.c
++++ sys/vfs/vfs.c
+@@ -833,7 +833,34 @@
+ 
+ int vfs_stat(const char *restrict path, struct stat *restrict buf)
+ {
+-    /* MASKED - implement this function */
++    DEBUG("vfs_stat: \"%s\", %p\n", path, (void *)buf);
++    if (path == NULL || buf == NULL) {
++        return -EINVAL;
++    }
++    const char *rel_path;
++    vfs_mount_t *mountp;
++    int res;
++    res = _find_mount(&mountp, path, &rel_path);
++    /* _find_mount implicitly increments the open_files count on success */
++    if (res < 0) {
++        /* No mount point maps to the requested file name */
++        DEBUG("vfs_stat: no matching mount\n");
++        return res;
++    }
++    if ((mountp->fs->fs_op == NULL) || (mountp->fs->fs_op->stat == NULL)) {
++        /* stat not supported */
++        DEBUG("vfs_stat: stat not supported by fs!\n");
++        /* remember to decrement the open_files count */
++        uint16_t before = atomic_fetch_sub_u16(&mountp->open_files, 1);
++        assume(before > 0);
++        return -EPERM;
++    }
++    memset(buf, 0, sizeof(*buf));
++    res = mountp->fs->fs_op->stat(mountp, rel_path, buf);
++    /* remember to decrement the open_files count */
++    uint16_t before = atomic_fetch_sub_u16(&mountp->open_files, 1);
++    assume(before > 0);
++    return res;
+ }
+ 
+ int vfs_statvfs(const char *restrict path, struct statvfs *restrict buf)
+
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-vfs
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/sys/fs/constfs
+"make" -C /workspace/cpu/native/vfs
+"make" -C /workspace/sys/libc
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+"make" -C /workspace/sys/vfs
+   text	   data	    bss	    dec	    hex	filename
+ 123304	  45128	  79328	 247760	  3c7d0	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+........................................
+OK (40 tests)
+
+native: exiting
+
+--- stderr ---
+/usr/bin/ld: warning: /tmp/build/bin/native64/tests_unittests.elf has a LOAD segment with RWX permissions
+==363==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd49d90000; bottom 0x00000043b000; size: 0x7ffd49955000 (140725837975552)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+
+
+

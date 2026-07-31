@@ -1,0 +1,88 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation:
+
+1. **Casts** `bhp_msg_ctx` to `bhp_msg_t *` to access the struct fields
+2. **Asserts** the PID is valid (per the doc comment: "asserts that the target PID is valid") using `pid_is_valid()` — this ensures `bhp_msg_claim_thread` was called beforehand
+3. **Sends** the pre-configured message via `msg_send_int()` — the ISR-safe variant that sets `sender_pid = KERNEL_PID_ISR` and performs a non-blocking send
+
+
+============================================================
+=== Diff ===
+============================================================
+--- sys/bhp/msg.c
++++ sys/bhp/msg.c
+@@ -18,6 +18,7 @@
+  * @}
+  */
+ #include <stdio.h>
++#include <assert.h>
+ #include "bhp/msg.h"
+ 
+ void bhp_msg_init(bhp_msg_t *bhp_msg, bhp_cb_t cb, void *ctx)
+@@ -30,5 +31,7 @@
+ 
+ void bhp_msg_isr_cb(void *bhp_msg_ctx)
+ {
+-    /* MASKED - implement this function */
++    bhp_msg_t *bhp_msg = bhp_msg_ctx;
++    assert(pid_is_valid(bhp_msg->pid));
++    msg_send_int(&bhp_msg->msg, bhp_msg->pid);
+ }
+
+
+============================================================
+=== ILLEGAL MODIFICATIONS ===
+============================================================
+integrity violation: code outside target function changed
+
+
+
+============================================================
+=== Harness Verify ===
+============================================================
+Building application "tests_unittests" for "native64" with CPU "native".
+
+"make" -C /workspace/boards
+"make" -C /workspace/boards/native64
+"make" -C /workspace/core
+"make" -C /workspace/core/lib
+"make" -C /workspace/cpu/native
+"make" -C /workspace/drivers
+"make" -C /workspace/sys
+"make" -C /workspace/tests/unittests/tests-bhp_msg
+"make" -C /workspace/boards/common/native
+"make" -C /workspace/boards/common/init
+"make" -C /workspace/cpu/native/periph
+"make" -C /workspace/cpu/native/stdio_native
+"make" -C /workspace/drivers/periph_common
+"make" -C /workspace/sys/bhp
+"make" -C /workspace/boards/common/native/drivers
+"make" -C /workspace/sys/embunit
+"make" -C /workspace/sys/libc
+"make" -C /workspace/sys/stdio
+"make" -C /workspace/sys/test_utils/print_stack_usage
+   text	   data	    bss	    dec	    hex	filename
+  77714	  31808	  94720	 204242	  31dd2	/tmp/build/bin/native64/tests_unittests.elf
+RIOT native interrupts/signals initialized.
+TZ not set, setting UTC
+RIOT native64 board initialized.
+RIOT native hardware initialization complete.
+
+main(): This is RIOT! (Version: 2026.01)
+...
+bhp_msg_tests.test_bhp_msg__cb (tests/unittests/tests-bhp_msg/tests-bhp_msg.c 78) exp -1894529023 was 0
+
+run 3 failures 1
+
+native: exiting
+
+--- stderr ---
+==325==WARNING: ASan is ignoring requested __asan_handle_no_return: stack type: default top: 0x7ffd9e7f9000; bottom 0x00000042d000; size: 0x7ffd9e3cc000 (140727258234880)
+False positive error reports may follow
+For details see https://github.com/google/sanitizers/issues/189
+==325==WARNING: ASan doesn't fully support makecontext/swapcontext functions and may produce false positives in some cases!
+
+
+

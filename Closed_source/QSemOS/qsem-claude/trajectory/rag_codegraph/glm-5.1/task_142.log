@@ -1,0 +1,195 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `OsHwiDispatchTail` now does:
+
+1. **Tick processing** — When `TICK_NO_RESPOND_CNT > 0`, processes pending ticks by calling `g_tickDispatcher()` in a loop, guarded by `OS_FLG_TICK_ACTIVE` to prevent re-entrancy. Records IRQ time via `OS_IRQ_TIME_RECORD`.
+
+2. **Time slice check** — Calls `OsHwiEndCheckTimeSlice()` (defined earlier in the same file) to update the current task's remaining time slice and requeue it if exhausted.
+
+3. **Highest task re-evaluation** — Calls `OsTskHighestSet()` to recompute the highest-priority ready task.
+
+4. **Scheduling flag** — If the highest-priority task differs from the currently running task and the task lock is not held, sets `OS_FLG_TSK_REQ` so the subsequent `OsMainSchedule` call will perform the context switch.
+
+The implementation follows the same pattern as `OsHwiDispatchTail_armv7_r` (lines 121-155 in `prt_hwi.c`), which is the most complete architecture-specific reference. The only difference is the omission of `ulPortYieldRequired = 1`, which is an armv7-r-specific variable used by that architecture's assembly dispatch to decide whether to enter the scheduler.
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/kernel/sched/prt_sched_single.c
++++ src/core/kernel/sched/prt_sched_single.c
+@@ -124,5 +124,30 @@
+  */
+ OS_SEC_L0_TEXT void OsHwiDispatchTail(void)
+ {
+-    /* MASKED - implement this function */
++    U64 irqStartTime = 0;
++    if (TICK_NO_RESPOND_CNT > 0) {
++        if ((UNI_FLAG & OS_FLG_TICK_ACTIVE) != 0) {
++            return;
++        }
++#if defined(OS_OPTION_RR_SCHED) && defined(OS_OPTION_RR_SCHED_IRQ_TIME_DISCOUNT)
++        irqStartTime = OsCurCycleGet64();
++#endif
++        UNI_FLAG |= OS_FLG_TICK_ACTIVE;
++
++        do {
++            g_tickDispatcher();
++            TICK_NO_RESPOND_CNT--;
++        } while (TICK_NO_RESPOND_CNT > 0);
++        UNI_FLAG &= ~OS_FLG_TICK_ACTIVE;
++        OS_IRQ_TIME_RECORD(irqStartTime);
++    }
++#if defined(OS_OPTION_RR_SCHED)
++    OsHwiEndCheckTimeSlice(OsCurCycleGet64());
++#endif
++
++    OsTskHighestSet();
++
++    if ((g_highestTask != RUNNING_TASK) && (g_uniTaskLock == 0)) {
++        UNI_FLAG |= OS_FLG_TSK_REQ;
++    }
+ }
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    U64 irqStartTime = 0;
+    if (TICK_NO_RESPOND_CNT > 0) {
+        if ((UNI_FLAG & OS_FLG_TICK_ACTIVE) != 0) {
+            return;
+        }
+#if defined(OS_OPTION_RR_SCHED) && defined(OS_OPTION_RR_SCHED_IRQ_TIME_DISCOUNT)
+        irqStartTime = OsCurCycleGet64();
+#endif
+        UNI_FLAG |= OS_FLG_TICK_ACTIVE;
+
+        do {
+            g_tickDispatcher();
+            TICK_NO_RESPOND_CNT--;
+        } while (TICK_NO_RESPOND_CNT > 0);
+        UNI_FLAG &= ~OS_FLG_TICK_ACTIVE;
+        OS_IRQ_TIME_RECORD(irqStartTime);
+    }
+#if defined(OS_OPTION_RR_SCHED)
+    OsHwiEndCheckTimeSlice(OsCurCycleGet64());
+#endif
+
+    OsTskHighestSet();
+
+    if ((g_highestTask != RUNNING_TASK) && (g_uniTaskLock == 0)) {
+        UNI_FLAG |= OS_FLG_TSK_REQ;
+    }
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_OsHwiDispatchTail.c test_support.c notifier_test_stubs.c
+[Case] No tick -> schedule
+  Expect: 1
+  Actual: 0
+  Result: FAIL
+[Case] Tick handled enable
+  Expect: 1
+  Actual: 0
+  Result: FAIL
+[Case] Tick handled disable
+  Expect: 1
+  Actual: 0
+  Result: FAIL
+[Case] Active skip
+  Expect: 1
+  Actual: 1
+  Result: PASS
+[Case] IRQ time recorded
+  Expect: 1
+  Actual: 1
+  Result: PASS
+[Case] Schedule after tail
+  Expect: 1
+  Actual: 0
+  Result: FAIL
+Pass-Rate: 33.33%
+
+--- stderr ---
+test_OsHwiDispatchTail.c:31:13: warning: 'test_dispatcher_increments' defined but not used [-Wunused-function]
+   31 | static void test_dispatcher_increments(void)
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from prt_hook_external.h:2,
+                 from test_OsHwiDispatchTail.c:9:
+auto_stub.h:1670:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1670 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1669:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1669 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1668:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1668 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1666:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1666 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1665:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1665 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1664:25: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1664 | static struct TagTskCb *g_tskCbArray = NULL;
+      |                         ^~~~~~~~~~~~
+auto_stub.h:1663:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1663 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1660:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1660 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1659:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1659 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1658:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1658 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1657:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1657 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+In file included from prt_hook_external.h:2,
+                 from test_support.c:4:
+auto_stub.h:1670:32: warning: 'g_osRtSingleSchedClass' defined but not used [-Wunused-variable]
+ 1670 | static struct TagScheduleClass g_osRtSingleSchedClass = {0};
+      |                                ^~~~~~~~~~~~~~~~~~~~~~
+auto_stub.h:1669:14: warning: 'g_tskSem' defined but not used [-Wunused-variable]
+ 1669 | static void *g_tskSem = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1668:14: warning: 'g_semTsk' defined but not used [-Wunused-variable]
+ 1668 | static void *g_semTsk = NULL;
+      |              ^~~~~~~~
+auto_stub.h:1666:39: warning: 'g_tskSortedDelay' defined but not used [-Wunused-variable]
+ 1666 | static struct TagOsTskSortedDelayList g_tskSortedDelay[1];
+      |                                       ^~~~~~~~~~~~~~~~
+auto_stub.h:1665:27: warning: 'g_runQueue' defined but not used [-Wunused-variable]
+ 1665 | static struct TagOsRunQue g_runQueue[1];
+      |                           ^~~~~~~~~~
+auto_stub.h:1664:25: warning: 'g_tskCbArray' defined but not used [-Wunused-variable]
+ 1664 | static struct TagTskCb *g_tskCbArray = NULL;
+      |                         ^~~~~~~~~~~~
+auto_stub.h:1663:12: warning: 'g_createTskLock' defined but not used [-Wunused-variable]
+ 1663 | static U32 g_createTskLock = 0;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1660:12: warning: 'g_maxNumOfCores' defined but not used [-Wunused-variable]
+ 1660 | static U32 g_maxNumOfCores = 1;
+      |            ^~~~~~~~~~~~~~~
+auto_stub.h:1659:12: warning: 'g_idleTaskId' defined but not used [-Wunused-variable]
+ 1659 | static U32 g_idleTaskId = 0;
+      |            ^~~~~~~~~~~~
+auto_stub.h:1658:12: warning: 'g_tskMaxNum' defined but not used [-Wunused-variable]
+ 1658 | static U32 g_tskMaxNum = 0;
+      |            ^~~~~~~~~~~
+auto_stub.h:1657:12: warning: 'g_tskBaseId' defined but not used [-Wunused-variable]
+ 1657 | static U32 g_tskBaseId = 0;
+      |            ^~~~~~~~~~~
+
+
+

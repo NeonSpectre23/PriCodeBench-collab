@@ -1,0 +1,237 @@
+============================================================
+=== Claude Session ===
+============================================================
+The implementation is complete. Here's a summary of what `PRT_QueueRead` does, mirroring `PRT_QueueWrite`:
+
+1. **Parameter validation** — checks `innerId` range, null pointers for `bufferAddr`/`len`, and zero `*len`
+2. **Queue state check** — returns `OS_ERRNO_QUEUE_NOT_CREATE` if the queue is unused
+3. **Pend on readable data** — calls `OsInnerPend(&queueCb->readableCnt, &queueCb->readList, ...)` to block until data is available (or return immediately with timeout/error)
+4. **Read from head node** — retrieves the node at `queueHead`, truncates `*len` to the node's data size if the user buffer is smaller, copies via `memcpy_s`
+5. **Advance head** — increments `queueHead` with wrap-around at `nodeNum`
+6. **Wake blocked writers** — calls `OsQueuePendNeedProc(&queueCb->writeList)` to resume any writer waiting for free space; if none, increments `writableCnt`
+
+
+============================================================
+=== Diff ===
+============================================================
+--- src/core/ipc/queue/prt_queue.c
++++ src/core/ipc/queue/prt_queue.c
+@@ -162,7 +162,74 @@
+  */
+ OS_SEC_L4_TEXT U32 PRT_QueueRead(U32 queueId, void *bufferAddr, U32 *len, U32 timeOut)
+ {
+-    /* MASKED - implement this function */
++    uintptr_t intSave;
++    U32 ret;
++    U32 bufLen;
++    U32 innerId = OS_QUEUE_INNER_ID(queueId);
++    struct TagQueCb *queueCb = NULL;
++    struct QueNode *queueNode = NULL;
++
++    if (innerId >= g_maxQueue) {
++        return OS_ERRNO_QUEUE_INVALID;
++    }
++
++    if ((bufferAddr == NULL) || (len == NULL)) {
++        return OS_ERRNO_QUEUE_PTR_NULL;
++    }
++
++    if (*len == 0) {
++        return OS_ERRNO_QUEUE_SIZE_ZERO;
++    }
++
++    bufLen = *len;
++    /* 获取指定队列控制块 */
++    queueCb = (struct TagQueCb *)GET_QUEUE_HANDLE(innerId);
++
++    QUEUE_CB_IRQ_LOCK(queueCb, intSave);
++    if (queueCb->queueState == OS_QUEUE_UNUSED) {
++        ret = OS_ERRNO_QUEUE_NOT_CREATE;
++        goto QUEUE_END;
++    }
++
++    /* 读队列PEND */
++    ret = OsInnerPend(&queueCb->readableCnt, &queueCb->readList, timeOut, queueCb);
++    if (ret != OS_OK) {
++        goto QUEUE_END;
++    }
++
++    /* 获取该队列中第一个有数据结点首地址，并将数据存入buffer中 */
++    queueNode = (struct QueNode *)(uintptr_t)&queueCb->queue[(queueCb->queueHead) * (queueCb->nodeSize)];
++
++    /* 如果buf的长度小于数据长度，则仅返回buf大小的数据，如果大于，则返回全部数据 */
++    if (*len > queueNode->size) {
++        *len = queueNode->size;
++    }
++
++    if (memcpy_s(bufferAddr, bufLen, (void *)queueNode->buf, *len) != EOK) {
++        OS_GOTO_SYS_ERROR1();
++    }
++
++    queueNode->srcPid = OS_QUEUE_PID_INVALID;
++
++    /* 队列头指针加1 */
++    queueCb->queueHead++;
++    /* 如果队列头指针已经到队列尾，那么头指针指向队列头 */
++    if (queueCb->queueHead == queueCb->nodeNum) {
++        queueCb->queueHead = 0;
++    }
++
++    if (OsQueuePendNeedProc(&queueCb->writeList)) {
++        QUEUE_CB_UNLOCK(queueCb);
++        OsTskSchedule();
++        OsIntRestore(intSave);
++        return OS_OK;
++    }
++
++    queueCb->writableCnt++;
++
++QUEUE_END:
++    QUEUE_CB_IRQ_UNLOCK(queueCb, intSave);
++    return ret;
+ }
+ 
+ OS_SEC_L4_TEXT U32 OsQueueWriteParaCheck(U32 innerId, uintptr_t bufferAddr, U32 bufferSize, U32 prio)
+
+
+
+
+============================================================
+=== Injected Body ===
+============================================================
+
+    uintptr_t intSave;
+    U32 ret;
+    U32 bufLen;
+    U32 innerId = OS_QUEUE_INNER_ID(queueId);
+    struct TagQueCb *queueCb = NULL;
+    struct QueNode *queueNode = NULL;
+
+    if (innerId >= g_maxQueue) {
+        return OS_ERRNO_QUEUE_INVALID;
+    }
+
+    if ((bufferAddr == NULL) || (len == NULL)) {
+        return OS_ERRNO_QUEUE_PTR_NULL;
+    }
+
+    if (*len == 0) {
+        return OS_ERRNO_QUEUE_SIZE_ZERO;
+    }
+
+    bufLen = *len;
+    /* 获取指定队列控制块 */
+    queueCb = (struct TagQueCb *)GET_QUEUE_HANDLE(innerId);
+
+    QUEUE_CB_IRQ_LOCK(queueCb, intSave);
+    if (queueCb->queueState == OS_QUEUE_UNUSED) {
+        ret = OS_ERRNO_QUEUE_NOT_CREATE;
+        goto QUEUE_END;
+    }
+
+    /* 读队列PEND */
+    ret = OsInnerPend(&queueCb->readableCnt, &queueCb->readList, timeOut, queueCb);
+    if (ret != OS_OK) {
+        goto QUEUE_END;
+    }
+
+    /* 获取该队列中第一个有数据结点首地址，并将数据存入buffer中 */
+    queueNode = (struct QueNode *)(uintptr_t)&queueCb->queue[(queueCb->queueHead) * (queueCb->nodeSize)];
+
+    /* 如果buf的长度小于数据长度，则仅返回buf大小的数据，如果大于，则返回全部数据 */
+    if (*len > queueNode->size) {
+        *len = queueNode->size;
+    }
+
+    if (memcpy_s(bufferAddr, bufLen, (void *)queueNode->buf, *len) != EOK) {
+        OS_GOTO_SYS_ERROR1();
+    }
+
+    queueNode->srcPid = OS_QUEUE_PID_INVALID;
+
+    /* 队列头指针加1 */
+    queueCb->queueHead++;
+    /* 如果队列头指针已经到队列尾，那么头指针指向队列头 */
+    if (queueCb->queueHead == queueCb->nodeNum) {
+        queueCb->queueHead = 0;
+    }
+
+    if (OsQueuePendNeedProc(&queueCb->writeList)) {
+        QUEUE_CB_UNLOCK(queueCb);
+        OsTskSchedule();
+        OsIntRestore(intSave);
+        return OS_OK;
+    }
+
+    queueCb->writableCnt++;
+
+QUEUE_END:
+    QUEUE_CB_IRQ_UNLOCK(queueCb, intSave);
+    return ret;
+
+
+============================================================
+=== Test Output ===
+============================================================
+gcc -std=c99 -Wall -Wextra -I../../include -I.  -o test test_PRT_QueueRead.c notifier_test_stubs.c
+DEBUG: g_maxQueue address = 0x64e00b58d040, value = 4
+[CASE] QueueRead invalid id
+  Expect: 8193
+  Actual: 8193
+[CASE] QueueRead null buf
+  Expect: 8194
+  Actual: 8194
+[CASE] QueueRead size zero
+  Expect: 8195
+  Actual: 8195
+[CASE] QueueRead not create
+  Expect: 8196
+  Actual: 8196
+[CASE] QueueRead success truncate
+  Expect: ret=0 len=2 data=AB
+  Actual: ret=0 len=2 data=AB
+[CASE] QueueRead no data no wait
+  Expect: 8198
+  Actual: 8198
+[CASE] QueueRead timeout
+  Expect: 8201
+  Actual: 8201
+Pass-Rate: 100.00%
+
+--- stderr ---
+In file included from test_PRT_QueueRead.c:2:
+func_under_test.c: In function 'PRT_QueueRead':
+func_under_test.c:33:11: warning: implicit declaration of function 'OsInnerPend' [-Wimplicit-function-declaration]
+   33 |     ret = OsInnerPend(&queueCb->readableCnt, &queueCb->readList, timeOut, queueCb);
+      |           ^~~~~~~~~~~
+func_under_test.c:59:9: warning: implicit declaration of function 'OsQueuePendNeedProc' [-Wimplicit-function-declaration]
+   59 |     if (OsQueuePendNeedProc(&queueCb->writeList)) {
+      |         ^~~~~~~~~~~~~~~~~~~
+func_under_test.c:62:9: warning: 'intSave' may be used uninitialized [-Wmaybe-uninitialized]
+   62 |         OsIntRestore(intSave);
+      |         ^~~~~~~~~~~~~~~~~~~~~
+func_under_test.c:3:15: note: 'intSave' was declared here
+    3 |     uintptr_t intSave;
+      |               ^~~~~~~
+notifier_test_stubs.c: In function 'OsInnerPend':
+notifier_test_stubs.c:51:51: warning: unused parameter 'pendList' [-Wunused-parameter]
+   51 | U32 OsInnerPend(U16 *count, struct TagListObject *pendList, U32 timeOut, struct TagQueCb *queueCb)
+      |                             ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~
+notifier_test_stubs.c:51:91: warning: unused parameter 'queueCb' [-Wunused-parameter]
+   51 | U32 OsInnerPend(U16 *count, struct TagListObject *pendList, U32 timeOut, struct TagQueCb *queueCb)
+      |                                                                          ~~~~~~~~~~~~~~~~~^~~~~~~
+notifier_test_stubs.c: In function 'OsQueuePendNeedProc':
+notifier_test_stubs.c:77:48: warning: unused parameter 'objectList' [-Wunused-parameter]
+   77 | bool OsQueuePendNeedProc(struct TagListObject *objectList)
+      |                          ~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+In file included from notifier_test_stubs.c:5:
+test_support.h: At top level:
+test_support.h:13:13: warning: 'print_pass_rate' defined but not used [-Wunused-function]
+   13 | static void print_pass_rate(int pass, int total)
+      |             ^~~~~~~~~~~~~~~
+test_support.h:7:12: warning: 'assert_eq_u32' defined but not used [-Wunused-function]
+    7 | static int assert_eq_u32(const char *name, U32 expect, U32 actual)
+      |            ^~~~~~~~~~~~~
+
+
+
